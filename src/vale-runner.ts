@@ -508,17 +508,27 @@ async function readAuthorizedSource(filePath: string): Promise<string> {
         `${path.basename(filePath)} is ${stat.size} bytes; the limit is ${MAX_LINT_SOURCE_BYTES} bytes.`
       );
     }
-    const bytes = await handle.readFile();
-    if (bytes.length > MAX_LINT_SOURCE_BYTES) {
+    // One byte past the limit lets an oversized file be detected even if it grew after stat.
+    const readLimit = MAX_LINT_SOURCE_BYTES + 1;
+    const buffer = Buffer.alloc(readLimit);
+    let total = 0;
+    while (total < readLimit) {
+      const { bytesRead } = await handle.read(buffer, total, readLimit - total, null);
+      if (bytesRead === 0) {
+        break;
+      }
+      total += bytesRead;
+    }
+    if (total > MAX_LINT_SOURCE_BYTES) {
       throw new ValeToolError(
         "OUTPUT_LIMIT",
-        `${path.basename(filePath)} grew past the limit of ${MAX_LINT_SOURCE_BYTES} bytes while it was read.`
+        `${path.basename(filePath)} is larger than the limit of ${MAX_LINT_SOURCE_BYTES} bytes.`
       );
     }
     if ((await fs.realpath(filePath)) !== filePath) {
       throw new ValeToolError("PATH_CHANGED", `${path.basename(filePath)} moved during reading.`);
     }
-    return bytes.toString("utf8");
+    return buffer.subarray(0, total).toString("utf8");
   } finally {
     await handle.close();
   }

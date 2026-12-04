@@ -9,11 +9,11 @@ export declare class ValeToolError extends Error {
     toJSON(): Record<string, unknown>;
 }
 export declare const DEFAULT_WINDOWS_ROOT = "C:\\dev";
-/** Extensions Vale can lint natively or with an installed external converter. */
 /**
- * Extensions Vale can lint natively with the approved configuration.
- * .ditamap is linted only when the trusted config has a [*.ditamap] section and maps
- * ditamap = html in [formats]; without that section Vale reports no checks.
+ * Extensions Vale can lint natively with the approved configuration. This is the
+ * single authoritative allowlist. .ditamap is linted only when the trusted config
+ * has a [*.ditamap] section and maps ditamap = html in [formats]; without that
+ * section Vale reports no checks. XML is excluded: it needs an external converter.
  */
 export declare const LINTABLE_EXTENSIONS: readonly string[];
 /** Largest file, in bytes, read into memory to lint an uppercase-extension file. */

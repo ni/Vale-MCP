@@ -80,10 +80,10 @@ test("resolveAuthorizedFile accepts a lintable file in an approved root and reje
 });
 
 test("assertLintableExtension accepts approved formats in any case and rejects the rest", () => {
-  for (const ext of [".md", ".DITA", ".ditamap", ".Xml", ".TXT"]) {
+  for (const ext of [".md", ".DITA", ".ditamap", ".Txt", ".TXT"]) {
     assert.doesNotThrow(() => assertLintableExtension(ext, "test"), ext);
   }
-  for (const ext of [".adoc", ".rst", ".html", ".docx", ".PNG", ".svg", ".yml", ""]) {
+  for (const ext of [".xml", ".XML", ".Xml", ".xMl", ".adoc", ".rst", ".html", ".docx", ".PNG", ".svg", ".yml", ""]) {
     assert.throws(
       () => assertLintableExtension(ext, "test"),
       (error) => error instanceof ValeToolError && error.code === "UNSUPPORTED_FORMAT",

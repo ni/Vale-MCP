@@ -284,6 +284,7 @@ test("without VALE_EXECUTABLE the server fails closed instead of using PATH", as
     const result = await noExe.callTool({ name: "check_file", arguments: { path: filePath } });
     assert.equal(result.isError, true);
     const denial = JSON.parse(result.content[0].text);
+    assert.equal(denial.error_code, "EXECUTABLE_NOT_CONFIGURED");
     assert.equal(denial.vale_required, true);
     assert.match(denial.message, /does not search PATH/);
   } finally {
@@ -306,9 +307,34 @@ test("an invalid executable that cannot identify itself as Vale is refused", asy
     const filePath = path.join(workRoot, "substituted.md");
     await fs.writeFile(filePath, "# Doc\n");
     const result = await substituted.callTool({ name: "check_file", arguments: { path: filePath } });
-    assert.equal(result.isError, true);
+    // Windows rejects a non-PE file at spawn (EXECUTION_FAILED); other platforms reach the version check.
+    assert.ok(
+      ["EXECUTABLE_NOT_TRUSTED", "EXECUTION_FAILED"].includes(errorCodeOf(result)),
+      `unexpected error code: ${errorCodeOf(result)}`,
+    );
   } finally {
     await substituted.close();
   }
+});
+
+test("check_file refuses a file over the byte limit before Vale runs", async () => {
+  const filePath = path.join(workRoot, "oversized.md");
+  await fs.writeFile(filePath, Buffer.alloc(10 * 1024 * 1024 + 1, "a"));
+  const result = await client.callTool({ name: "check_file", arguments: { path: filePath } });
+  assert.equal(errorCodeOf(result), "OUTPUT_LIMIT");
+});
+
+test("check_file and check_text refuse .xml in any case without running Vale", async () => {
+  for (const name of ["x.xml", "X.XML", "x.Xml"]) {
+    const filePath = path.join(workRoot, name);
+    await fs.writeFile(filePath, "<topic/>\n");
+    const result = await client.callTool({ name: "check_file", arguments: { path: filePath } });
+    assert.equal(errorCodeOf(result), "UNSUPPORTED_FORMAT", name);
+  }
+  const textResult = await client.callTool({
+    name: "check_text",
+    arguments: { text: "<topic/>", text_file_ext: ".XML" },
+  });
+  assert.equal(errorCodeOf(textResult), "UNSUPPORTED_FORMAT");
 });
 
