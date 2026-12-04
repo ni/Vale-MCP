@@ -17,7 +17,9 @@ import {
   ValeToolError,
   assertLintableExtension,
   assertTrustedConfig,
+  assertTrustedConfigSettings,
   buildSyncPlan,
+  isWithin,
   parseValeVersion,
   resolveAuthorizedFile,
   resolveValeExecutable,
@@ -28,6 +30,18 @@ const VERSION_TIMEOUT_MS = 15_000;
 const LINT_TIMEOUT_MS = 120_000;
 const SYNC_TIMEOUT_MS = 300_000;
 const MAX_STDOUT_BYTES = 10 * 1024 * 1024;
+
+/**
+ * The path Vale matches against [section] globs. Files inside the config directory
+ * use their relative path; others use the basename. Only the extension is lowercased.
+ */
+function sectionMatchPath(filePath: string, configDirectory: string, lowerExtension: string): string {
+  const inside = isWithin(configDirectory, filePath) && filePath !== configDirectory;
+  const base = inside
+    ? path.relative(configDirectory, filePath).split(path.sep).join("/")
+    : path.basename(filePath);
+  return base.slice(0, base.length - path.extname(base).length) + lowerExtension;
+}
 const MAX_STDERR_CHARS = 64 * 1024;
 
 /** Only these variables reach the Vale process. VALE_MCP_* and secrets are excluded. */
@@ -256,7 +270,7 @@ export async function syncValeStyles(scope: CallerScope): Promise<{
   const configPath = await assertTrustedConfig(scope.callerConfigPath, scope.trustedConfigPath);
   const plan = await buildSyncPlan(configPath, (filePath) => fs.readFile(filePath, "utf8"));
 
-  const run = await runVale(["sync", `--config=${plan.configPath}`], {
+  const run = await runVale(["sync", "--no-global", `--config=${plan.configPath}`], {
     cwd: plan.configDirectory,
     timeoutMs: SYNC_TIMEOUT_MS,
   });
@@ -548,15 +562,26 @@ async function readAuthorizedSource(filePath: string): Promise<string> {
 export async function checkFile(requestedPath: unknown, scope: CallerScope): Promise<CheckFileResult> {
   const filePath = await resolveAuthorizedFile(requestedPath);
   const configPath = await assertTrustedConfig(scope.callerConfigPath, scope.trustedConfigPath);
+  await assertTrustedConfigSettings(configPath);
 
   // Vale matches [*.ext] sections case-sensitively, so the lowercase extension selects the rules.
   const lowerExtension = path.extname(filePath).toLowerCase();
+  const configDirectory = path.dirname(configPath);
   const source = await readAuthorizedSource(filePath);
-  const run = await runVale(["--output=JSON", `--ext=${lowerExtension}`, `--config=${configPath}`], {
-    cwd: path.dirname(configPath),
-    timeoutMs: LINT_TIMEOUT_MS,
-    input: source,
-  });
+  const run = await runVale(
+    [
+      "--output=JSON",
+      "--no-global",
+      `--ext=${lowerExtension}`,
+      `--path=${sectionMatchPath(filePath, configDirectory, lowerExtension)}`,
+      `--config=${configPath}`,
+    ],
+    {
+      cwd: configDirectory,
+      timeoutMs: LINT_TIMEOUT_MS,
+      input: source,
+    }
+  );
 
   const issues = normalizeIssues(interpretValeRun(run));
   const summary = generateSummary(issues);
@@ -581,6 +606,14 @@ export async function checkText(
     );
   }
 
+  const textBytes = Buffer.byteLength(text, "utf8");
+  if (textBytes > MAX_LINT_SOURCE_BYTES) {
+    throw new ValeToolError(
+      "OUTPUT_LIMIT",
+      `Text is ${textBytes} bytes; the limit is ${MAX_LINT_SOURCE_BYTES} bytes.`
+    );
+  }
+
   const args = ["--output=JSON"];
   const trimmedExt = textFileExt?.trim() ?? "";
   if (trimmedExt !== "") {
@@ -592,11 +625,12 @@ export async function checkText(
     }
     const normalizedExt = (trimmedExt.startsWith(".") ? trimmedExt : `.${trimmedExt}`).toLowerCase();
     assertLintableExtension(normalizedExt, "check_text");
-    args.push(`--ext=${normalizedExt}`);
+    args.push(`--ext=${normalizedExt}`, `--path=stdin${normalizedExt}`);
   }
 
   const configPath = await assertTrustedConfig(scope.callerConfigPath, scope.trustedConfigPath);
-  args.push(`--config=${configPath}`);
+  await assertTrustedConfigSettings(configPath);
+  args.push("--no-global", `--config=${configPath}`);
 
   const run = await runVale(args, {
     cwd: path.dirname(configPath),

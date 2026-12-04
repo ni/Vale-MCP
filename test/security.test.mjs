@@ -12,14 +12,17 @@ import {
   clearExecutableCache,
   getConfiguredRoots,
   isWithin,
+  parseTopLevelIni,
   parseValeVersion,
   resolveAuthorizedFile,
   resolveStylesDirectory,
   resolveValeExecutable,
+  assertTrustedConfigSettings,
   sha256File,
   ValeToolError,
   verifyApprovedVersion,
 } from "../build/security.js";
+import { checkText } from "../build/vale-runner.js";
 
 async function tempDir(prefix) {
   return fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), prefix)));
@@ -37,6 +40,20 @@ test("isWithin rejects sibling directories that share a prefix", () => {
   assert.equal(isWithin("/root/dev", "/root/dev/a.md", "linux"), true);
   assert.equal(isWithin("/root/dev", "/root/dev2/a.md", "linux"), false);
   assert.equal(isWithin("C:\\dev", "c:\\DEV\\docs\\a.md", "win32"), true);
+});
+
+test("isWithin applies Windows rules on any host platform", () => {
+  assert.equal(isWithin("C:\\dev", "D:\\dev\\a.md", "win32"), false, "a different drive is outside");
+  assert.equal(isWithin("C:\\dev", "C:\\dev2\\a.md", "win32"), false, "a sibling with a shared prefix is outside");
+  assert.equal(isWithin("C:\\dev", "C:\\dev\\..\\x.md", "win32"), false, "traversal is outside");
+  assert.equal(isWithin("C:\\dev", "C:/dev/docs/a.md", "win32"), true, "forward slashes are accepted");
+  assert.equal(isWithin("\\\\server\\share\\dev", "\\\\server\\share\\dev\\a.md", "win32"), true);
+  assert.equal(isWithin("\\\\server\\share\\dev", "\\\\server\\other\\dev\\a.md", "win32"), false);
+});
+
+test("isWithin uses POSIX rules for POSIX paths and is case-sensitive there", () => {
+  assert.equal(isWithin("/root/dev", "/root/dev/../x.md", "linux"), false);
+  assert.equal(isWithin("/root/dev", "/root/DEV/a.md", "linux"), false);
 });
 
 test("getConfiguredRoots rejects relative VALE_MCP_ALLOWED_ROOTS entries", () => {
@@ -173,13 +190,42 @@ test("buildSyncPlan uses only the Packages key of the supplied config and writes
     assert.equal(plan.stylesDirectory, path.join(await fs.realpath(dir), "styles"));
 
     await expectCode(
-      buildSyncPlan(configPath, async () => "StylesPath = ..\\escape\nPackages = Microsoft\n"),
+      buildSyncPlan(configPath, async () => "StylesPath = ../escape\nPackages = Microsoft\n"),
       "DESTINATION_NOT_APPROVED"
     );
     await expectCode(
       buildSyncPlan(configPath, async () => "StylesPath = styles\nPackages = https://u:p@evil.example/x.zip\n"),
       "PACKAGE_NOT_APPROVED"
     );
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("parseTopLevelIni ignores keys in other sections and reports [default] keys", () => {
+  const scoped = parseTopLevelIni("StylesPath = styles\n[*.md]\nStylesPath = evil\nPackages = Evil\n");
+  assert.equal(scoped.stylesPath, "styles");
+  assert.deepEqual(scoped.packages, []);
+  assert.deepEqual(scoped.defaultSectionKeys, []);
+
+  assert.deepEqual(parseTopLevelIni("[DEFAULT]\nStylesPath = evil\n").defaultSectionKeys, ["stylespath"]);
+  assert.deepEqual(parseTopLevelIni("[default]\nPackages = Evil\n").defaultSectionKeys, ["packages"]);
+});
+
+test("buildSyncPlan and assertTrustedConfigSettings refuse [default] overrides of global keys", async () => {
+  const dir = await tempDir("vale-default-");
+  try {
+    const configPath = path.join(dir, ".vale.ini");
+    for (const ini of [
+      "StylesPath = styles\n[DEFAULT]\nStylesPath = evilstyles\n",
+      "StylesPath = styles\n[default]\nPackages = Microsoft\n",
+    ]) {
+      await expectCode(buildSyncPlan(configPath, async () => ini), "CONFIG_NOT_PERMITTED");
+    }
+    await fs.writeFile(configPath, "StylesPath = styles\n[Default]\nStylesPath = evil\n");
+    await expectCode(assertTrustedConfigSettings(configPath), "CONFIG_NOT_PERMITTED");
+    await fs.writeFile(configPath, "StylesPath = styles\n[*.md]\nBasedOnStyles = Vale\n");
+    await assertTrustedConfigSettings(configPath);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
@@ -266,4 +312,9 @@ test("verifyApprovedVersion accepts only the approved Vale version", () => {
   assert.doesNotThrow(() => verifyApprovedVersion("3.29.0"));
   assert.throws(() => verifyApprovedVersion("3.28.0"), (error) => error.code === "EXECUTABLE_NOT_TRUSTED");
   assert.throws(() => verifyApprovedVersion("3.30.0"), (error) => error.code === "EXECUTABLE_NOT_TRUSTED");
+});
+
+test("checkText refuses text over the byte limit, counting multibyte characters as bytes", async () => {
+  // 3,500,000 euro signs are 10,500,000 UTF-8 bytes, over the 10 MiB limit.
+  await expectCode(checkText("€".repeat(3_500_000), ".md", {}), "OUTPUT_LIMIT");
 });

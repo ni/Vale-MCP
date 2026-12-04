@@ -26,6 +26,12 @@ This is a non-upstream change. See [.github/UPSTREAM.md](.github/UPSTREAM.md).
   `VALE_EXECUTABLE_SHA256` (expected hash).
 - **Integrity:** `npm run build` writes `build/integrity.json`;
   `--verify-integrity` checks it.
+- **Review fixes:** containment checks use Windows path rules on Windows and
+  POSIX rules elsewhere. The trusted config must not contain a `[DEFAULT]` or
+  other section that overrides `StylesPath` or `Packages`, and Vale runs with
+  `--no-global` so a user-level Vale config cannot change results. `check_file`
+  passes a config-relative `--path` so path-scoped sections apply. `check_text`
+  rejects text over 10 MiB before running Vale.
 - **Dependencies:** `npm audit fix` cleared all 10 reported vulnerabilities.
   `@modelcontextprotocol/sdk` 1.30.0 → 1.32.2 and `zod` → 4.6.7 (transitive
   locks; `package.json` ranges unchanged).

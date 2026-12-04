@@ -69,15 +69,20 @@ export function assertLintableExtension(extension, label) {
     });
 }
 const caseFold = (value, platform) => platform === "win32" ? value.toLowerCase() : value;
-/** True when target is root or lies beneath it. Both paths must be absolute. */
+/**
+ * True when target is root or lies beneath it. Both paths must be absolute.
+ * Uses the path API for the requested platform, so Windows rules (drive letters,
+ * UNC roots, case-insensitive names) apply even when the host is POSIX.
+ */
 export function isWithin(root, target, platform = process.platform) {
-    const relative = path.relative(caseFold(root, platform), caseFold(target, platform));
+    const pathApi = platform === "win32" ? path.win32 : path.posix;
+    const relative = pathApi.relative(caseFold(root, platform), caseFold(target, platform));
     if (relative === "") {
         return true;
     }
     return (relative !== ".." &&
-        !relative.startsWith(`..${path.sep}`) &&
-        !path.isAbsolute(relative));
+        !relative.startsWith(`..${pathApi.sep}`) &&
+        !pathApi.isAbsolute(relative));
 }
 /**
  * Returns the approved workspace roots: C:\dev on Windows by default, plus any
@@ -200,34 +205,61 @@ export function assertPackageSource(entry) {
 }
 /**
  * Reads Packages and StylesPath from the global (pre-section) part of a
- * .vale.ini. Inline comments are removed only when "#" follows whitespace,
- * so "#sha256:" fragments survive.
+ * .vale.ini. Keys under a [default] section are reported separately because
+ * Vale applies that section to every file. Inline comments are removed only
+ * when "#" follows whitespace, so "#sha256:" fragments survive.
  */
 export function parseTopLevelIni(iniText) {
     const packages = [];
+    const defaultSectionKeys = [];
     let stylesPath;
+    let section = null;
     for (const rawLine of iniText.split(/\r?\n/)) {
         const line = rawLine.trim();
         if (line === "" || line.startsWith("#") || line.startsWith(";")) {
             continue;
         }
         if (line.startsWith("[")) {
-            break;
+            section = line.replace(/^\[|\]\s*$/g, "").trim().toLowerCase();
+            continue;
         }
         const match = /^([A-Za-z]+)\s*=\s*(.*)$/.exec(line);
         if (!match) {
             continue;
         }
         const key = match[1].toLowerCase();
+        if (key !== "packages" && key !== "stylespath") {
+            continue;
+        }
+        if (section === "default") {
+            defaultSectionKeys.push(key);
+            continue;
+        }
+        if (section !== null) {
+            continue;
+        }
         const value = match[2].replace(/\s+#.*$/, "").trim();
         if (key === "packages") {
             packages.push(...value.split(",").map((entry) => entry.trim()).filter((entry) => entry.length > 0));
         }
-        else if (key === "stylespath") {
+        else {
             stylesPath = value;
         }
     }
-    return { packages, stylesPath };
+    return { packages, stylesPath, defaultSectionKeys };
+}
+/**
+ * Vale applies a [default] section to every file, so Packages or StylesPath there
+ * would override the trusted settings. Such configurations are refused.
+ */
+export function assertNoDefaultSectionKeys(settings) {
+    if (settings.defaultSectionKeys.length > 0) {
+        throw new ValeToolError("CONFIG_NOT_PERMITTED", "The trusted Vale configuration sets Packages or StylesPath in a [default] section, which Vale applies to every file. Move these keys to the top of the file.", { keys: settings.defaultSectionKeys });
+    }
+}
+/** Reads the trusted configuration and refuses it if a [default] section overrides global keys. */
+export async function assertTrustedConfigSettings(configPath) {
+    assertNoDefaultSectionKeys(parseTopLevelIni(await fs.readFile(configPath, "utf8")));
 }
 /**
  * Resolves StylesPath and checks that it stays inside the config directory.
@@ -262,6 +294,7 @@ export async function resolveStylesDirectory(configDirReal, stylesPath) {
 export async function buildSyncPlan(trustedConfigPath, readConfig) {
     const configPath = path.resolve(trustedConfigPath);
     const settings = parseTopLevelIni(await readConfig(configPath));
+    assertNoDefaultSectionKeys(settings);
     for (const entry of settings.packages) {
         assertPackageSource(entry);
     }
