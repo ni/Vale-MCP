@@ -11,6 +11,28 @@ Keep entries short — a few lines, not a report.
 
 ---
 
+## 2026-12-04 — Security hardening (0.2.0-ni.1)
+
+Decisions from the NI security review. Full brief lives outside the repo.
+
+- **No shell:** `vale` runs with an argument array. The child gets a restricted
+  env, so `VALE_MCP_*` and secrets are not passed to it.
+- **Approved roots:** `check_file` is limited to `C:\dev` plus
+  `VALE_MCP_ALLOWED_ROOTS`. Invalid entries fail closed at startup.
+- **Single trusted config:** removed per-file discovery and upward search.
+  `config_path` arguments must match the trusted config.
+- **`vale_sync`:** approved libraries and URL prefixes only; writes only in the
+  trusted styles directory. `#sha256:` pinning needs Vale 3.29+, so it is not
+  used. Local Vale is 3.27.0.
+- **Integrity:** `build/integrity.json` detects modification. It is not a
+  signature; the release checksum is the real control.
+- **HTTP is not in this build.** `.github/README.md` previously documented a
+  Streamable HTTP server with no auth. Removed; do not re-add without auth and
+  review.
+- **Symlink test:** skipped on Windows without symlink privilege (EPERM).
+- **Known gap:** the PATH-resolved `vale` is trusted unless `VALE_EXECUTABLE`
+  is set. Path checks and Vale's file read are not atomic (TOCTOU).
+
 ## 2026-08-25 — Dropped outputSchema: SDK emits invalid draft-07 dialect
 
 Claude Desktop rejected `check_text` calls: "the tool's output schema uses

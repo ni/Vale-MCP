@@ -18,7 +18,7 @@ See [GitHub's official documentation](https://help.github.com/articles/using-pul
 
 # Getting Started
 
-- Understand the [original README](https://github.com/ni/Vale-MCP/blob/main/readme.md) file and the [NI README](https://github.com/ni/Vale-MCP/tree/main/.github/README.md) file before making any contributions.
+- Understand the [original README](https://github.com/ni/Vale-MCP/blob/main/readme.md) file and the NI-specific sections of the [README](https://github.com/ni/Vale-MCP/blob/main/readme.md) file before making any contributions.
 
 # Testing
 
