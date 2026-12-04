@@ -1,4 +1,4 @@
-// NI-ONLY: path, configuration, executable, and vale_sync policy enforcement.
+// NI-ONLY: path, configuration, and executable enforcement for read-only linting.
 import * as fs from "fs/promises";
 import { createHash } from "crypto";
 import * as path from "path";
@@ -174,36 +174,6 @@ export async function assertTrustedConfig(callerConfigPath, trustedConfigPath, p
     return trustedConfigPath;
 }
 /**
- * vale_sync package list comes only from the trusted .vale.ini. This check
- * validates the shape of each entry: a bare Vale package name, or an https URL
- * without credentials whose optional fragment is a sha256 pin. Local paths and
- * other schemes are rejected.
- */
-export function assertPackageSource(entry) {
-    if (/^https:\/\//i.test(entry)) {
-        const hashIndex = entry.indexOf("#");
-        const base = hashIndex >= 0 ? entry.slice(0, hashIndex) : entry;
-        const fragment = hashIndex >= 0 ? entry.slice(hashIndex + 1) : undefined;
-        if (fragment !== undefined && !/^sha256:[0-9a-f]{64}$/i.test(fragment)) {
-            throw new ValeToolError("PACKAGE_NOT_APPROVED", `Package URL has an unsupported fragment: ${entry}`);
-        }
-        let url;
-        try {
-            url = new URL(base);
-        }
-        catch {
-            throw new ValeToolError("PACKAGE_NOT_APPROVED", `Package URL is not valid: ${entry}`);
-        }
-        if (url.username || url.password) {
-            throw new ValeToolError("PACKAGE_NOT_APPROVED", "Package URLs must not contain credentials.");
-        }
-        return;
-    }
-    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(entry)) {
-        throw new ValeToolError("PACKAGE_NOT_APPROVED", `Local paths and non-https package sources are not permitted: ${entry}`);
-    }
-}
-/**
  * Reads Packages and StylesPath from the global (pre-section) part of a
  * .vale.ini. Keys under a [default] section are reported separately because
  * Vale applies that section to every file. Inline comments are removed only
@@ -262,102 +232,8 @@ export async function assertTrustedConfigSettings(configPath) {
     assertNoDefaultSectionKeys(parseTopLevelIni(await fs.readFile(configPath, "utf8")));
 }
 /**
- * Resolves StylesPath and checks that it stays inside the config directory.
- * Works for paths that do not exist yet by resolving the nearest existing ancestor.
- */
-export async function resolveStylesDirectory(configDirReal, stylesPath) {
-    const candidate = path.resolve(configDirReal, stylesPath ?? "styles");
-    let probe = candidate;
-    let existingReal = null;
-    while (existingReal === null) {
-        existingReal = await realpathOrNull(probe);
-        if (existingReal === null) {
-            const parent = path.dirname(probe);
-            if (parent === probe) {
-                break;
-            }
-            probe = parent;
-        }
-    }
-    const resolved = existingReal
-        ? path.join(existingReal, path.relative(probe, candidate))
-        : candidate;
-    if (!isWithin(configDirReal, resolved)) {
-        throw new ValeToolError("DESTINATION_NOT_APPROVED", "StylesPath resolves outside the directory of the trusted Vale configuration. Style sync may only write inside that directory.", { styles_path: resolved, config_directory: configDirReal });
-    }
-    return resolved;
-}
-/**
- * Vale resolves a bare package name from its library first, then as a local path
- * relative to the sync directory. A local file or directory with the same name
- * could be used instead of the approved package, so such names are refused.
- */
-async function assertNameNotShadowedByLocalPath(configDirectory, entry) {
-    if (/^https:\/\//i.test(entry)) {
-        return;
-    }
-    for (const candidate of [entry, `${entry}.zip`]) {
-        const exists = await fs.stat(path.join(configDirectory, candidate)).then(() => true, () => false);
-        if (exists) {
-            throw new ValeToolError("PACKAGE_NOT_APPROVED", `Package name ${entry} matches a local path in the configuration directory and would be shadowed.`);
-        }
-    }
-}
-/**
- * Builds a vale sync plan from the trusted configuration. Validates every package
- * source and the StylesPath destination before anything is downloaded.
- */
-export async function buildSyncPlan(trustedConfigPath, readConfig) {
-    const configPath = path.resolve(trustedConfigPath);
-    const settings = parseTopLevelIni(await readConfig(configPath));
-    assertNoDefaultSectionKeys(settings);
-    for (const entry of settings.packages) {
-        assertPackageSource(entry);
-    }
-    const configDirectory = (await fs.realpath(path.dirname(configPath)));
-    for (const entry of settings.packages) {
-        await assertNameNotShadowedByLocalPath(configDirectory, entry);
-    }
-    const stylesDirectory = await resolveStylesDirectory(configDirectory, settings.stylesPath);
-    return {
-        configPath,
-        configDirectory,
-        stylesDirectory,
-        packages: settings.packages,
-    };
-}
-/**
- * Vale 3.29.0 cannot be told to skip packages that a package's own configuration
- * requests. Those configurations are written to StylesPath/.vale-config/. This
- * returns the names of such files that declare Packages, or that cannot be parsed,
- * so the caller can remove them.
- */
-export async function findNestedPackageConfigs(stylesDirectory) {
-    const nestedDirectory = path.join(stylesDirectory, ".vale-config");
-    let entries;
-    try {
-        entries = await fs.readdir(nestedDirectory);
-    }
-    catch {
-        return [];
-    }
-    const flagged = [];
-    for (const name of entries.filter((entry) => entry.toLowerCase().endsWith(".ini"))) {
-        try {
-            const settings = parseTopLevelIni(await fs.readFile(path.join(nestedDirectory, name), "utf8"));
-            if (settings.packages.length > 0) {
-                flagged.push(name);
-            }
-        }
-        catch {
-            flagged.push(name);
-        }
-    }
-    return flagged;
-}
-/**
  * The Vale version this server is approved to run. It matches the Chocolatey
- * package `vale` 3.29.0. Other versions are rejected before any lint or sync.
+ * package `vale` 3.29.0. Other versions are rejected before any lint.
  */
 export const APPROVED_VALE_VERSION = "3.29.0";
 let executableCache;

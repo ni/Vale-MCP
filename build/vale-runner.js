@@ -1,13 +1,12 @@
 // NI-ONLY: Vale execution uses argument arrays (no shell), a restricted
-// environment, timeouts, and an output cap. Callers never choose the config,
-// executable, or sync destination; see security.ts.
+// environment, timeouts, and an output cap. Callers never choose the config
+// or executable; see security.ts.
 import { spawn } from "child_process";
 import * as fs from "fs/promises";
 import * as path from "path";
-import { MAX_LINT_SOURCE_BYTES, ValeToolError, assertLintableExtension, assertTrustedConfig, assertTrustedConfigSettings, buildSyncPlan, findNestedPackageConfigs, isWithin, parseValeVersion, resolveAuthorizedFile, resolveValeExecutable, verifyApprovedVersion, } from "./security.js";
+import { MAX_LINT_SOURCE_BYTES, ValeToolError, assertLintableExtension, assertTrustedConfig, assertTrustedConfigSettings, isWithin, parseValeVersion, resolveAuthorizedFile, resolveValeExecutable, verifyApprovedVersion, } from "./security.js";
 const VERSION_TIMEOUT_MS = 15_000;
 const LINT_TIMEOUT_MS = 120_000;
-const SYNC_TIMEOUT_MS = 300_000;
 const MAX_STDOUT_BYTES = 10 * 1024 * 1024;
 /**
  * The path Vale matches against [section] globs. Files inside the config directory
@@ -55,7 +54,7 @@ export function buildChildEnv(source) {
 let approvedVersionCheck;
 /**
  * Runs `vale --version` once per process and requires the approved version.
- * Every lint and sync call depends on this check.
+ * Every lint call depends on this check.
  */
 function verifyExecutableVersion(command) {
     approvedVersionCheck ??= (async () => {
@@ -174,46 +173,6 @@ async function probeVale() {
 export function clearValeInstallCache() {
     valeInstallCache = undefined;
     approvedVersionCheck = undefined;
-}
-/**
- * Runs vale sync for the trusted configuration only. The destination is the
- * StylesPath inside the config directory, and every package must be approved.
- */
-export async function syncValeStyles(scope) {
-    const configPath = await assertTrustedConfig(scope.callerConfigPath, scope.trustedConfigPath);
-    const plan = await buildSyncPlan(configPath, (filePath) => fs.readFile(filePath, "utf8"));
-    const run = await runVale(["sync", "--no-global", `--config=${plan.configPath}`], {
-        cwd: plan.configDirectory,
-        timeoutMs: SYNC_TIMEOUT_MS,
-    });
-    const output = [run.stdout.trim(), run.stderr].filter((part) => part.length > 0).join("\n");
-    if (run.exitCode !== 0) {
-        return {
-            success: false,
-            message: "Failed to sync Vale styles",
-            error: output || `vale sync exited with code ${run.exitCode}`,
-        };
-    }
-    const nested = await findNestedPackageConfigs(plan.stylesDirectory);
-    if (nested.length > 0) {
-        // Remove the nested configurations so lint does not load their packages.
-        for (const name of nested) {
-            await fs.rm(path.join(plan.stylesDirectory, ".vale-config", name), { force: true });
-        }
-        return {
-            success: false,
-            message: "Vale styles were synchronized, but a package requested additional packages, which are not approved",
-            error: `Removed nested package configuration(s): ${nested.join(", ")}`,
-            output,
-        };
-    }
-    return {
-        success: true,
-        message: "Vale styles synchronized successfully",
-        output,
-        packages: plan.packages,
-        styles_directory: plan.stylesDirectory,
-    };
 }
 /**
  * Strips markdown code fence formatting from Vale's JSON output

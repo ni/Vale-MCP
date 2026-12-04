@@ -60,12 +60,12 @@ after(async () => {
   }
 });
 
-test("tool surface exposes no command or executable inputs and no resources or prompts", async () => {
+test("tool surface is exactly check_file and check_text with no command or executable inputs", async () => {
   const { tools } = await client.listTools();
-  const names = tools.map((tool) => tool.name);
-  for (const expected of ["vale_status", "vale_sync", "check_file", "check_text"]) {
-    assert.ok(names.includes(expected), `missing tool ${expected}`);
-  }
+  const names = tools.map((tool) => tool.name).sort();
+  assert.deepEqual(names, ["check_file", "check_text"]);
+  assert.ok(!names.includes("vale_sync"), "vale_sync must not be exposed");
+  assert.ok(!names.includes("vale_status"), "vale_status must not be exposed");
   for (const tool of tools) {
     const props = Object.keys(tool.inputSchema?.properties ?? {});
     for (const prop of props) {
@@ -272,23 +272,6 @@ test("uppercase extensions outside the approved roots are still refused", async 
   assert.equal(errorCodeOf(result), "OUTSIDE_WORKSPACE");
 });
 
-test("vale_sync refuses a package source with embedded credentials", async () => {
-  const base = path.dirname(trustedIni);
-  const unapprovedIni = path.join(base, "unapproved.ini");
-  await fs.writeFile(unapprovedIni, "StylesPath = styles\nPackages = https://user:pw@evil.example/pkg.zip\n");
-  const unapproved = await startServer({
-    VALE_CONFIG_PATH: unapprovedIni,
-    VALE_MCP_ALLOWED_ROOTS: workRoot,
-  });
-  try {
-    const result = await unapproved.callTool({ name: "vale_sync", arguments: {} });
-    assert.equal(result.isError, true);
-    assert.match(result.content[0].text, /PACKAGE_NOT_APPROVED/);
-  } finally {
-    await unapproved.close();
-  }
-});
-
 test("without VALE_EXECUTABLE the server fails closed instead of using PATH", async () => {
   const noExe = await startServer({
     VALE_CONFIG_PATH: trustedIni,
@@ -296,12 +279,6 @@ test("without VALE_EXECUTABLE the server fails closed instead of using PATH", as
     VALE_EXECUTABLE: "",
   });
   try {
-    const status = await noExe.callTool({ name: "vale_status", arguments: {} });
-    const body = JSON.parse(status.content[0].text);
-    assert.equal(body.installed, false);
-    assert.equal(body.executable_source, null);
-    assert.equal(body.approved_vale_version, "3.29.0");
-
     const filePath = path.join(workRoot, "no-exe.md");
     await fs.writeFile(filePath, "# Doc\n");
     const result = await noExe.callTool({ name: "check_file", arguments: { path: filePath } });
@@ -326,11 +303,6 @@ test("an invalid executable that cannot identify itself as Vale is refused", asy
     VALE_EXECUTABLE: fakeExe,
   });
   try {
-    const status = await substituted.callTool({ name: "vale_status", arguments: {} });
-    const body = JSON.parse(status.content[0].text);
-    assert.equal(body.installed, false);
-    assert.equal(body.approved_vale_version, "3.29.0");
-
     const filePath = path.join(workRoot, "substituted.md");
     await fs.writeFile(filePath, "# Doc\n");
     const result = await substituted.callTool({ name: "check_file", arguments: { path: filePath } });

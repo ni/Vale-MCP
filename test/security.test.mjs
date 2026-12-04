@@ -6,17 +6,13 @@ import path from "node:path";
 import {
   APPROVED_VALE_VERSION,
   assertLintableExtension,
-  assertPackageSource,
   assertTrustedConfig,
-  buildSyncPlan,
   clearExecutableCache,
-  findNestedPackageConfigs,
   getConfiguredRoots,
   isWithin,
   parseTopLevelIni,
   parseValeVersion,
   resolveAuthorizedFile,
-  resolveStylesDirectory,
   resolveValeExecutable,
   assertTrustedConfigSettings,
   sha256File,
@@ -161,79 +157,6 @@ test("assertTrustedConfig only accepts omitted or matching config paths", async 
   }
 });
 
-test("assertPackageSource accepts bare names and credential-free https sources only", () => {
-  assert.doesNotThrow(() => assertPackageSource("Microsoft"));
-  assert.doesNotThrow(() => assertPackageSource("NI"));
-  assert.doesNotThrow(() =>
-    assertPackageSource("https://packages.example.internal/vale/ni.zip#sha256:" + "a".repeat(64))
-  );
-
-  assert.throws(() => assertPackageSource("C:\\packages\\local.zip"), ValeToolError);
-  assert.throws(() => assertPackageSource("../escape"), ValeToolError);
-  assert.throws(() => assertPackageSource("http://packages.example.internal/x.zip"), ValeToolError);
-  assert.throws(
-    () => assertPackageSource("https://user:pw@packages.example.internal/vale/x.zip"),
-    ValeToolError
-  );
-  assert.throws(
-    () => assertPackageSource("https://packages.example.internal/x.zip#md5:abc"),
-    ValeToolError
-  );
-});
-
-test("buildSyncPlan uses only the Packages key of the supplied config and writes nowhere else", async () => {
-  const dir = await tempDir("vale-plan-");
-  try {
-    const configPath = path.join(dir, ".vale.ini");
-    const ini = "StylesPath = styles\nPackages = Microsoft, NI\n\n[*.md]\nBasedOnStyles = Vale\n";
-    const plan = await buildSyncPlan(configPath, async () => ini);
-    assert.deepEqual(plan.packages, ["Microsoft", "NI"]);
-    assert.equal(plan.stylesDirectory, path.join(await fs.realpath(dir), "styles"));
-
-    await expectCode(
-      buildSyncPlan(configPath, async () => "StylesPath = ../escape\nPackages = Microsoft\n"),
-      "DESTINATION_NOT_APPROVED"
-    );
-    await expectCode(
-      buildSyncPlan(configPath, async () => "StylesPath = styles\nPackages = https://u:p@evil.example/x.zip\n"),
-      "PACKAGE_NOT_APPROVED"
-    );
-  } finally {
-    await fs.rm(dir, { recursive: true, force: true });
-  }
-});
-
-test("buildSyncPlan refuses bare package names that a local file or directory would shadow", async () => {
-  const dir = await tempDir("vale-shadow-");
-  try {
-    const configPath = path.join(dir, ".vale.ini");
-    const ini = "StylesPath = styles\nPackages = Microsoft\n";
-    await fs.mkdir(path.join(dir, "Microsoft"));
-    await expectCode(buildSyncPlan(configPath, async () => ini), "PACKAGE_NOT_APPROVED");
-    await fs.rm(path.join(dir, "Microsoft"), { recursive: true });
-    await fs.writeFile(path.join(dir, "Microsoft.zip"), "");
-    await expectCode(buildSyncPlan(configPath, async () => ini), "PACKAGE_NOT_APPROVED");
-    await fs.rm(path.join(dir, "Microsoft.zip"));
-    await buildSyncPlan(configPath, async () => ini);
-  } finally {
-    await fs.rm(dir, { recursive: true, force: true });
-  }
-});
-
-test("findNestedPackageConfigs flags nested configurations that request packages", async () => {
-  const styles = await tempDir("vale-nested-");
-  try {
-    const nested = path.join(styles, ".vale-config");
-    await fs.mkdir(nested);
-    await fs.writeFile(path.join(nested, "1-Plain.ini"), "[*]\nBasedOnStyles = Plain\n");
-    assert.deepEqual(await findNestedPackageConfigs(styles), []);
-    await fs.writeFile(path.join(nested, "2-Deep.ini"), "Packages = Other\n");
-    assert.deepEqual(await findNestedPackageConfigs(styles), ["2-Deep.ini"]);
-  } finally {
-    await fs.rm(styles, { recursive: true, force: true });
-  }
-});
-
 test("parseTopLevelIni ignores keys in other sections and reports [default] keys", () => {
   const scoped = parseTopLevelIni("StylesPath = styles\n[*.md]\nStylesPath = evil\nPackages = Evil\n");
   assert.equal(scoped.stylesPath, "styles");
@@ -244,7 +167,7 @@ test("parseTopLevelIni ignores keys in other sections and reports [default] keys
   assert.deepEqual(parseTopLevelIni("[default]\nPackages = Evil\n").defaultSectionKeys, ["packages"]);
 });
 
-test("buildSyncPlan and assertTrustedConfigSettings refuse [default] overrides of global keys", async () => {
+test("assertTrustedConfigSettings refuses [default] overrides of global keys", async () => {
   const dir = await tempDir("vale-default-");
   try {
     const configPath = path.join(dir, ".vale.ini");
@@ -252,24 +175,11 @@ test("buildSyncPlan and assertTrustedConfigSettings refuse [default] overrides o
       "StylesPath = styles\n[DEFAULT]\nStylesPath = evilstyles\n",
       "StylesPath = styles\n[default]\nPackages = Microsoft\n",
     ]) {
-      await expectCode(buildSyncPlan(configPath, async () => ini), "CONFIG_NOT_PERMITTED");
+      await fs.writeFile(configPath, ini);
+      await expectCode(assertTrustedConfigSettings(configPath), "CONFIG_NOT_PERMITTED");
     }
-    await fs.writeFile(configPath, "StylesPath = styles\n[Default]\nStylesPath = evil\n");
-    await expectCode(assertTrustedConfigSettings(configPath), "CONFIG_NOT_PERMITTED");
     await fs.writeFile(configPath, "StylesPath = styles\n[*.md]\nBasedOnStyles = Vale\n");
     await assertTrustedConfigSettings(configPath);
-  } finally {
-    await fs.rm(dir, { recursive: true, force: true });
-  }
-});
-
-test("resolveStylesDirectory keeps the styles directory inside the config directory", async () => {
-  const dir = await tempDir("vale-styles-");
-  try {
-    const inside = await resolveStylesDirectory(dir, "styles");
-    assert.equal(inside, path.join(dir, "styles"));
-    await expectCode(resolveStylesDirectory(dir, path.join("..", "escape")), "DESTINATION_NOT_APPROVED");
-    await expectCode(resolveStylesDirectory(dir, path.resolve(os.tmpdir(), "elsewhere")), "DESTINATION_NOT_APPROVED");
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
