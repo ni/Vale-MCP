@@ -19,7 +19,7 @@ import {
   ValeToolError,
   verifyApprovedVersion,
 } from "../build/security.js";
-import { checkText } from "../build/vale-runner.js";
+import { checkText, interpretValeRun } from "../build/vale-runner.js";
 
 async function tempDir(prefix) {
   return fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), prefix)));
@@ -32,6 +32,64 @@ async function expectCode(promise, code) {
     return true;
   });
 }
+
+function valeRun(stdout, stderr = "", exitCode = 0) {
+  return { stdout, stderr, exitCode };
+}
+
+const FINDING = { Check: "Probe.Utilize", Line: 1, Message: "Use 'use'.", Severity: "warning" };
+
+test("interpretValeRun returns per-file findings from Vale JSON", () => {
+  const out = interpretValeRun(valeRun(JSON.stringify({ "a.md": [FINDING] })));
+  assert.deepEqual(out, { "a.md": [FINDING] });
+});
+
+test("interpretValeRun merges concatenated JSON objects", () => {
+  const stdout = `${JSON.stringify({ "a.md": [FINDING] })}\n${JSON.stringify({ "b.md": [] })}`;
+  assert.deepEqual(interpretValeRun(valeRun(stdout)), { "a.md": [FINDING], "b.md": [] });
+});
+
+test("interpretValeRun treats clean {} output with exit 0 as no findings", () => {
+  assert.deepEqual(interpretValeRun(valeRun("{}\n")), {});
+});
+
+test("interpretValeRun keeps error-level findings reported with exit 1", () => {
+  const error = { ...FINDING, Severity: "error" };
+  assert.deepEqual(interpretValeRun(valeRun(JSON.stringify({ "a.md": [error] }), "", 1)), {
+    "a.md": [error],
+  });
+});
+
+test("interpretValeRun reports E201 from stderr with empty stdout as EXECUTION_FAILED", () => {
+  const stderr = JSON.stringify({ Line: 1, Path: "x.ini", Text: "The StylesPath 'x' doesn't exist.", Code: "E201" });
+  assert.throws(
+    () => interpretValeRun(valeRun("", stderr, 2)),
+    (error) =>
+      error instanceof ValeToolError &&
+      error.code === "EXECUTION_FAILED" &&
+      error.details?.vale_code === "E201" &&
+      error.message.includes("doesn't exist")
+  );
+});
+
+test("interpretValeRun reports a fatal stderr object even when stdout is {}", () => {
+  const stderr = JSON.stringify({ Line: 0, Path: "", Text: "unclosed section", Code: "E100" });
+  assert.throws(
+    () => interpretValeRun(valeRun("{}", stderr, 2)),
+    (error) => error instanceof ValeToolError && error.details?.vale_code === "E100"
+  );
+});
+
+test("interpretValeRun fails on malformed JSON and on exit codes above 1 without a fatal object", () => {
+  assert.throws(
+    () => interpretValeRun(valeRun("{ not json")),
+    (error) => error instanceof ValeToolError && error.code === "EXECUTION_FAILED"
+  );
+  assert.throws(
+    () => interpretValeRun(valeRun("{}", "plain failure text", 3)),
+    (error) => error instanceof ValeToolError && error.code === "EXECUTION_FAILED"
+  );
+});
 
 test("isWithin rejects sibling directories that share a prefix", () => {
   assert.equal(isWithin("/root/dev", "/root/dev/a.md", "linux"), true);

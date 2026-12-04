@@ -334,7 +334,7 @@ function findFatalInStderr(stderr: string): Record<string, unknown> | undefined 
  * Converts a Vale run into per-file issues. Throws EXECUTION_FAILED for fatal
  * errors and for output that cannot be parsed.
  */
-function interpretValeRun(run: ValeRunResult): ValeRawOutput {
+export function interpretValeRun(run: ValeRunResult): ValeRawOutput {
   let objects: Record<string, unknown>[];
   try {
     objects = splitJsonObjects(stripCodeFence(run.stdout));

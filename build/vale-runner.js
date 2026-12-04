@@ -253,7 +253,7 @@ function findFatalInStderr(stderr) {
  * Converts a Vale run into per-file issues. Throws EXECUTION_FAILED for fatal
  * errors and for output that cannot be parsed.
  */
-function interpretValeRun(run) {
+export function interpretValeRun(run) {
     let objects;
     try {
         objects = splitJsonObjects(stripCodeFence(run.stdout));

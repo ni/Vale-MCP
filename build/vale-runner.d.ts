@@ -1,4 +1,4 @@
-import { CheckFileResult } from "./types.js";
+import { ValeRawOutput, CheckFileResult } from "./types.js";
 export interface ValeInstallStatus {
     installed: boolean;
     version?: string;
@@ -47,6 +47,11 @@ export declare function clearValeInstallCache(): void;
  * Braces inside strings are ignored.
  */
 export declare function splitJsonObjects(text: string): Record<string, unknown>[];
+/**
+ * Converts a Vale run into per-file issues. Throws EXECUTION_FAILED for fatal
+ * errors and for output that cannot be parsed.
+ */
+export declare function interpretValeRun(run: ValeRunResult): ValeRawOutput;
 /**
  * Lints a file. The path must resolve inside an approved root, and the config
  * must be the trusted one.
