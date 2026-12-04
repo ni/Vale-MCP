@@ -288,6 +288,22 @@ export async function resolveStylesDirectory(configDirReal, stylesPath) {
     return resolved;
 }
 /**
+ * Vale resolves a bare package name from its library first, then as a local path
+ * relative to the sync directory. A local file or directory with the same name
+ * could be used instead of the approved package, so such names are refused.
+ */
+async function assertNameNotShadowedByLocalPath(configDirectory, entry) {
+    if (/^https:\/\//i.test(entry)) {
+        return;
+    }
+    for (const candidate of [entry, `${entry}.zip`]) {
+        const exists = await fs.stat(path.join(configDirectory, candidate)).then(() => true, () => false);
+        if (exists) {
+            throw new ValeToolError("PACKAGE_NOT_APPROVED", `Package name ${entry} matches a local path in the configuration directory and would be shadowed.`);
+        }
+    }
+}
+/**
  * Builds a vale sync plan from the trusted configuration. Validates every package
  * source and the StylesPath destination before anything is downloaded.
  */
@@ -299,6 +315,9 @@ export async function buildSyncPlan(trustedConfigPath, readConfig) {
         assertPackageSource(entry);
     }
     const configDirectory = (await fs.realpath(path.dirname(configPath)));
+    for (const entry of settings.packages) {
+        await assertNameNotShadowedByLocalPath(configDirectory, entry);
+    }
     const stylesDirectory = await resolveStylesDirectory(configDirectory, settings.stylesPath);
     return {
         configPath,
@@ -306,6 +325,35 @@ export async function buildSyncPlan(trustedConfigPath, readConfig) {
         stylesDirectory,
         packages: settings.packages,
     };
+}
+/**
+ * Vale 3.29.0 cannot be told to skip packages that a package's own configuration
+ * requests. Those configurations are written to StylesPath/.vale-config/. This
+ * returns the names of such files that declare Packages, or that cannot be parsed,
+ * so the caller can remove them.
+ */
+export async function findNestedPackageConfigs(stylesDirectory) {
+    const nestedDirectory = path.join(stylesDirectory, ".vale-config");
+    let entries;
+    try {
+        entries = await fs.readdir(nestedDirectory);
+    }
+    catch {
+        return [];
+    }
+    const flagged = [];
+    for (const name of entries.filter((entry) => entry.toLowerCase().endsWith(".ini"))) {
+        try {
+            const settings = parseTopLevelIni(await fs.readFile(path.join(nestedDirectory, name), "utf8"));
+            if (settings.packages.length > 0) {
+                flagged.push(name);
+            }
+        }
+        catch {
+            flagged.push(name);
+        }
+    }
+    return flagged;
 }
 /**
  * The Vale version this server is approved to run. It matches the Chocolatey

@@ -15,15 +15,24 @@ This is a non-upstream change. See [.github/UPSTREAM.md](.github/UPSTREAM.md).
   process receives a restricted environment.
 - **File access:** `check_file` reads only files inside `C:\dev` (Windows) or
   `VALE_MCP_ALLOWED_ROOTS`. Invalid root entries stop the server at startup.
+  The file is re-checked after opening (same device and inode, and the path
+  still resolves to the authorized location). This narrows the
+  symlink/junction race window but does not remove it entirely.
 - **Config:** one trusted configuration. Removed per-file discovery and the
   upward search. An invalid `VALE_CONFIG_PATH` is an error. Tool-supplied
   `config_path` must match the trusted configuration.
-- **`vale_sync`:** downloads only approved libraries (`Microsoft` by default,
-  plus `VALE_MCP_APPROVED_PACKAGES`) from approved URL prefixes
-  (`VALE_MCP_APPROVED_PACKAGE_URLS`). Writes only within the trusted styles
-  directory.
-- **Executable pinning:** `VALE_EXECUTABLE` (absolute path) and
-  `VALE_EXECUTABLE_SHA256` (expected hash).
+- **`vale_sync`:** installs only the packages listed in the trusted
+  `.vale.ini` `Packages` key. Each entry must be a bare Vale library name or
+  an https URL without credentials (an optional `#sha256:` fragment pins the
+  download). A bare name is refused if a local file or directory with that name
+  exists in the configuration directory, because Vale would resolve it there.
+  Packages that request further packages are detected after the sync; their
+  nested configuration is removed and the sync reports failure. Writes only
+  within the trusted styles directory. There are no environment variables for
+  package allowlists.
+- **Executable pinning:** `VALE_EXECUTABLE` (absolute path) names the Vale
+  executable. The server checks that it reports version 3.29.0. No hash is
+  checked; `vale_status` reports the SHA-256 for information only.
 - **Integrity:** `npm run build` writes `build/integrity.json`;
   `--verify-integrity` checks it.
 - **Review fixes:** containment checks use Windows path rules on Windows and
@@ -49,8 +58,9 @@ This is a non-upstream change. See [.github/UPSTREAM.md](.github/UPSTREAM.md).
 
 ### Behavior changes
 
-- Only `.md`, `.dita`, and `.xml` are linted. `.txt`, `.adoc`, `.rst`, and
-  `.html` now return `UNSUPPORTED_FORMAT`. `.ditamap` is rejected.
+- Lintable formats are `.md`, `.dita`, `.ditamap`, `.xml`, and `.txt`
+  (case-insensitive). `.adoc`, `.rst`, `.html`, `.docx`, `.png`, and `.svg` now
+  return `UNSUPPORTED_FORMAT`.
 - `check_text` requires a trusted configuration.
 
 ## Version 0.1.0 - Major refactoring and improvements

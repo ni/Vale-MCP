@@ -297,6 +297,8 @@ Restrictions:
 
 - Packages come only from the `Packages` key of the trusted `.vale.ini`. The server does not accept package names or URLs from the caller or from environment variables.
 - Each package must be a plain library name, or an `https://` URL with no embedded credentials and an optional `#sha256:<64 hex>` fragment. Local paths, `http://`, and `../` are rejected.
+- A plain library name is refused if a local file or directory with that name (or `<name>.zip`) exists in the configuration directory. Vale would otherwise resolve it as a local path.
+- Vale 3.29.0 cannot be told to skip packages requested by another package's own configuration. After the sync, any such nested configuration is removed from the styles directory and the sync reports failure. The nested package has already been downloaded by then.
 - Styles are written only inside the styles directory of the trusted configuration. The destination is checked before the command runs.
 - The server does not send document content. It runs `vale sync` with the trusted configuration, and no document text is passed to it.
 - It runs the trusted Vale executable without a shell, with the restricted child environment.
@@ -398,6 +400,8 @@ Continuous integration (`.github/workflows/main.yml`) builds the project, checks
 
 - The symlink-escape test is skipped on this Windows host (`EPERM`). The protection is implemented, but its test has not run here.
 - `vale_sync` against a real package source has not run. It needs explicit approval before any network download. Its egress cannot be observed from this environment, so zero egress is not claimed.
+- Nested package requests are detected only after download.
+- The file-access re-check after open narrows the symlink and junction race window but is not a kernel-level guarantee. A local attacker with write access to the authorized roots can still change path components between checks.
 
 **Requires deployment controls**
 

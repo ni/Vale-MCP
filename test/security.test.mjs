@@ -10,6 +10,7 @@ import {
   assertTrustedConfig,
   buildSyncPlan,
   clearExecutableCache,
+  findNestedPackageConfigs,
   getConfiguredRoots,
   isWithin,
   parseTopLevelIni,
@@ -199,6 +200,37 @@ test("buildSyncPlan uses only the Packages key of the supplied config and writes
     );
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("buildSyncPlan refuses bare package names that a local file or directory would shadow", async () => {
+  const dir = await tempDir("vale-shadow-");
+  try {
+    const configPath = path.join(dir, ".vale.ini");
+    const ini = "StylesPath = styles\nPackages = Microsoft\n";
+    await fs.mkdir(path.join(dir, "Microsoft"));
+    await expectCode(buildSyncPlan(configPath, async () => ini), "PACKAGE_NOT_APPROVED");
+    await fs.rm(path.join(dir, "Microsoft"), { recursive: true });
+    await fs.writeFile(path.join(dir, "Microsoft.zip"), "");
+    await expectCode(buildSyncPlan(configPath, async () => ini), "PACKAGE_NOT_APPROVED");
+    await fs.rm(path.join(dir, "Microsoft.zip"));
+    await buildSyncPlan(configPath, async () => ini);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("findNestedPackageConfigs flags nested configurations that request packages", async () => {
+  const styles = await tempDir("vale-nested-");
+  try {
+    const nested = path.join(styles, ".vale-config");
+    await fs.mkdir(nested);
+    await fs.writeFile(path.join(nested, "1-Plain.ini"), "[*]\nBasedOnStyles = Plain\n");
+    assert.deepEqual(await findNestedPackageConfigs(styles), []);
+    await fs.writeFile(path.join(nested, "2-Deep.ini"), "Packages = Other\n");
+    assert.deepEqual(await findNestedPackageConfigs(styles), ["2-Deep.ini"]);
+  } finally {
+    await fs.rm(styles, { recursive: true, force: true });
   }
 });
 

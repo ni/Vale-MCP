@@ -160,6 +160,27 @@ test("supported formats are linted with a known rule violation, in any extension
   }
 });
 
+test("check_text lints the piped text, not a same-named file in the configuration directory", needsVale, async () => {
+  const stdinRoot = await fs.mkdtemp(path.join(workRoot, "stdin-literal-"));
+  await writeProbeStyle(stdinRoot);
+  const probeIni = path.join(stdinRoot, ".vale.ini");
+  await fs.writeFile(probeIni, "StylesPath = styles\n[*]\nBasedOnStyles = Probe\n");
+  // Vale's working directory is the config directory; a clean stdin.md must not replace the piped text.
+  await fs.writeFile(path.join(stdinRoot, "stdin.md"), "Nothing to see here.\n");
+  await fs.writeFile(path.join(stdinRoot, "stdin"), "We utilize the tool.\n");
+  const client = await startServer({ VALE_CONFIG_PATH: probeIni, VALE_MCP_ALLOWED_ROOTS: workRoot });
+  try {
+    const result = await client.callTool({
+      name: "check_text",
+      arguments: { text: "We utilize the tool.\n", text_file_ext: ".md" },
+    });
+    assert.notEqual(result.isError, true, JSON.stringify(result.content));
+    assert.ok(result.structuredContent.issues.length >= 1, "piped text was not linted");
+  } finally {
+    await client.close();
+  }
+});
+
 const PROBE_RULE =
   "extends: existence\nmessage: \"Use 'use' instead of 'utilize'.\"\nlevel: warning\nignorecase: true\ntokens:\n  - utilize\n";
 

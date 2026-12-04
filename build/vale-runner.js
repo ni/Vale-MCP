@@ -4,7 +4,7 @@
 import { spawn } from "child_process";
 import * as fs from "fs/promises";
 import * as path from "path";
-import { MAX_LINT_SOURCE_BYTES, ValeToolError, assertLintableExtension, assertTrustedConfig, assertTrustedConfigSettings, buildSyncPlan, isWithin, parseValeVersion, resolveAuthorizedFile, resolveValeExecutable, verifyApprovedVersion, } from "./security.js";
+import { MAX_LINT_SOURCE_BYTES, ValeToolError, assertLintableExtension, assertTrustedConfig, assertTrustedConfigSettings, buildSyncPlan, findNestedPackageConfigs, isWithin, parseValeVersion, resolveAuthorizedFile, resolveValeExecutable, verifyApprovedVersion, } from "./security.js";
 const VERSION_TIMEOUT_MS = 15_000;
 const LINT_TIMEOUT_MS = 120_000;
 const SYNC_TIMEOUT_MS = 300_000;
@@ -192,6 +192,19 @@ export async function syncValeStyles(scope) {
             success: false,
             message: "Failed to sync Vale styles",
             error: output || `vale sync exited with code ${run.exitCode}`,
+        };
+    }
+    const nested = await findNestedPackageConfigs(plan.stylesDirectory);
+    if (nested.length > 0) {
+        // Remove the nested configurations so lint does not load their packages.
+        for (const name of nested) {
+            await fs.rm(path.join(plan.stylesDirectory, ".vale-config", name), { force: true });
+        }
+        return {
+            success: false,
+            message: "Vale styles were synchronized, but a package requested additional packages, which are not approved",
+            error: `Removed nested package configuration(s): ${nested.join(", ")}`,
+            output,
         };
     }
     return {
@@ -415,23 +428,31 @@ function formatValeResults(issues, summary, context) {
     return output;
 }
 /**
- * Reads an authorized file through one open handle. The type and size checks
- * apply to the same file that is read, and the bytes are passed to Vale on stdin,
- * so Vale never reopens the path after authorization.
+ * Reads an authorized file through one open handle. The handle must refer to the
+ * same file that was authorized (matching device and inode), and the path must
+ * still resolve to the authorized location after reading. The bytes are passed to
+ * Vale on stdin, so Vale never reopens the path after authorization.
  */
 async function readAuthorizedSource(filePath) {
+    const before = await fs.stat(filePath, { bigint: true });
     const handle = await fs.open(filePath, "r");
     try {
-        const stat = await handle.stat();
+        const stat = await handle.stat({ bigint: true });
+        if (stat.dev !== before.dev || stat.ino !== before.ino) {
+            throw new ValeToolError("PATH_CHANGED", `${path.basename(filePath)} changed during authorization.`);
+        }
         if (!stat.isFile()) {
             throw new ValeToolError("NOT_A_FILE", `${path.basename(filePath)} is not a regular file.`);
         }
-        if (stat.size > MAX_LINT_SOURCE_BYTES) {
+        if (stat.size > BigInt(MAX_LINT_SOURCE_BYTES)) {
             throw new ValeToolError("OUTPUT_LIMIT", `${path.basename(filePath)} is ${stat.size} bytes; the limit is ${MAX_LINT_SOURCE_BYTES} bytes.`);
         }
         const bytes = await handle.readFile();
         if (bytes.length > MAX_LINT_SOURCE_BYTES) {
             throw new ValeToolError("OUTPUT_LIMIT", `${path.basename(filePath)} grew past the limit of ${MAX_LINT_SOURCE_BYTES} bytes while it was read.`);
+        }
+        if ((await fs.realpath(filePath)) !== filePath) {
+            throw new ValeToolError("PATH_CHANGED", `${path.basename(filePath)} moved during reading.`);
         }
         return bytes.toString("utf8");
     }
