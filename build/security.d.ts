@@ -24,7 +24,11 @@ export declare function getExtension(filePath: string): string;
  * Matching is case-insensitive.
  */
 export declare function assertLintableExtension(extension: string, label: string): void;
-/** True when target is root or lies beneath it. Both paths must be absolute. */
+/**
+ * True when target is root or lies beneath it. Both paths must be absolute.
+ * Uses the path API for the requested platform, so Windows rules (drive letters,
+ * UNC roots, case-insensitive names) apply even when the host is POSIX.
+ */
 export declare function isWithin(root: string, target: string, platform?: NodeJS.Platform): boolean;
 /**
  * Returns the approved workspace roots: C:\dev on Windows by default, plus any
@@ -58,13 +62,23 @@ export declare function assertPackageSource(entry: string): void;
 export interface TopLevelIniSettings {
     packages: string[];
     stylesPath?: string;
+    /** Packages or StylesPath keys written in a [default] section, which Vale applies globally. */
+    defaultSectionKeys: string[];
 }
 /**
  * Reads Packages and StylesPath from the global (pre-section) part of a
- * .vale.ini. Inline comments are removed only when "#" follows whitespace,
- * so "#sha256:" fragments survive.
+ * .vale.ini. Keys under a [default] section are reported separately because
+ * Vale applies that section to every file. Inline comments are removed only
+ * when "#" follows whitespace, so "#sha256:" fragments survive.
  */
 export declare function parseTopLevelIni(iniText: string): TopLevelIniSettings;
+/**
+ * Vale applies a [default] section to every file, so Packages or StylesPath there
+ * would override the trusted settings. Such configurations are refused.
+ */
+export declare function assertNoDefaultSectionKeys(settings: TopLevelIniSettings): void;
+/** Reads the trusted configuration and refuses it if a [default] section overrides global keys. */
+export declare function assertTrustedConfigSettings(configPath: string): Promise<void>;
 /**
  * Resolves StylesPath and checks that it stays inside the config directory.
  * Works for paths that do not exist yet by resolving the nearest existing ancestor.

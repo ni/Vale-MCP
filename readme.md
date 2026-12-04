@@ -53,7 +53,7 @@ The server is designed to lint, not to change anything.
 
 - **Workspace restriction.** `check_file` reads only files whose resolved path is inside an approved root. The default root is `C:\dev` on Windows. Add roots with `VALE_MCP_ALLOWED_ROOTS`. Entries must be absolute paths, separated by the platform path delimiter (`;` on Windows, `:` elsewhere). An invalid entry stops the server at startup. Paths outside the roots return `OUTSIDE_WORKSPACE`. Symbolic links are resolved before the check.
 - **Single-read linting.** `check_file` opens the authorized file once, checks that it is a regular file, enforces a size limit on that same handle, and passes the bytes to Vale on stdin. Vale does not reopen the path after authorization.
-- **Trusted configuration.** One `.vale.ini` is used for every tool. The server uses `VALE_CONFIG_PATH` when it points to a readable file. Otherwise it uses the `.vale.ini` in the server's working directory. There is no upward search and no fallback when `VALE_CONFIG_PATH` is invalid. A caller-supplied `config_path` is accepted only when it matches the trusted configuration. Any other value returns `CONFIG_NOT_PERMITTED`.
+- **Trusted configuration.** One `.vale.ini` is used for every tool. The server uses `VALE_CONFIG_PATH` when it points to a readable file. Otherwise it uses the `.vale.ini` in the server's working directory. There is no upward search and no fallback when `VALE_CONFIG_PATH` is invalid. A caller-supplied `config_path` is accepted only when it matches the trusted configuration. Any other value returns `CONFIG_NOT_PERMITTED`. Only top-level `StylesPath` and `Packages` are read. A `[DEFAULT]` section (any letter case) that sets either key is refused with `CONFIG_NOT_PERMITTED`, and Vale runs with `--no-global`, so a user-level Vale configuration is ignored.
 - **Trusted Vale executable.** The server does not search `PATH`. `VALE_EXECUTABLE` must be an absolute path to a file named `vale` or `vale.exe`. If it is missing or invalid, the server fails closed with `EXECUTABLE_NOT_CONFIGURED` or `EXECUTABLE_NOT_TRUSTED`. Before each lint or sync, the server runs `--version` and requires exactly the approved version, `3.29.0`. Any other version is refused. The server also reports the file's SHA-256 in `vale_status`, for information only. It does not compare the hash against a value.
 - **Shell-free execution.** Vale runs with an argument array and no shell. File names and text are never interpreted by a shell.
 - **Restricted child environment.** Vale receives only an allowlist of variables, such as `PATH`, `TEMP`, and proxy settings. `VALE_MCP_*` variables and other secrets are not passed to it.
@@ -201,7 +201,7 @@ BasedOnStyles = Microsoft
 BasedOnStyles = Microsoft
 ```
 
-`StylesPath` is resolved relative to the configuration file. The styles directory must stay inside the directory of the trusted configuration. `vale_sync` writes only there.
+`StylesPath` is resolved relative to the configuration file. The styles directory must stay inside the directory of the trusted configuration. `vale_sync` writes only there. Put path-scoped rules in sections such as `[docs/*.md]`; those section patterns are matched against paths relative to the configuration directory.
 
 The approved NI configuration for testing is `C:\dev\tridioff_eszegedi\.vale.ini`. Use it through `VALE_CONFIG_PATH`. Do not copy it into the repository, and do not edit it through this server.
 

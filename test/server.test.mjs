@@ -160,6 +160,72 @@ test("supported formats are linted with a known rule violation, in any extension
   }
 });
 
+const PROBE_RULE =
+  "extends: existence\nmessage: \"Use 'use' instead of 'utilize'.\"\nlevel: warning\nignorecase: true\ntokens:\n  - utilize\n";
+
+async function writeProbeStyle(root) {
+  await fs.mkdir(path.join(root, "styles", "Probe"), { recursive: true });
+  await fs.writeFile(path.join(root, "styles", "Probe", "Utilize.yml"), PROBE_RULE);
+}
+
+test("a conflicting global Vale configuration does not change check_text results", needsVale, async () => {
+  const base = path.dirname(workRoot);
+  const home = path.join(base, "global-home");
+  await fs.mkdir(path.join(home, "vale"), { recursive: true });
+  await fs.writeFile(path.join(home, "vale", ".vale.ini"), "StylesPath = globalstyles\n");
+  const root = path.join(base, "global-check");
+  await fs.mkdir(root);
+  await writeProbeStyle(root);
+  const ini = path.join(root, ".vale.ini");
+  await fs.writeFile(ini, "StylesPath = styles\n[*]\nBasedOnStyles = Probe\n");
+  const globalClient = await startServer({
+    VALE_CONFIG_PATH: ini,
+    VALE_MCP_ALLOWED_ROOTS: workRoot,
+    APPDATA: home,
+    HOME: home,
+    USERPROFILE: home,
+  });
+  try {
+    const result = await globalClient.callTool({
+      name: "check_text",
+      arguments: { text: "We utilize the tool.\n", text_file_ext: ".md" },
+    });
+    assert.notEqual(result.isError, true, JSON.stringify(result.content));
+    assert.ok(result.structuredContent.issues.length >= 1, "trusted rules were not applied");
+  } finally {
+    await globalClient.close();
+  }
+});
+
+test("path-scoped sections apply only to matching files in the config directory", needsVale, async () => {
+  const root = path.join(path.dirname(workRoot), "path-scope");
+  await fs.mkdir(path.join(root, "docs", "guide"), { recursive: true });
+  await writeProbeStyle(root);
+  const ini = path.join(root, ".vale.ini");
+  await fs.writeFile(ini, "StylesPath = styles\n[docs/guide/*.md]\nBasedOnStyles = Probe\n");
+  const sentence = "We utilize the tool.\n";
+  await fs.writeFile(path.join(root, "docs", "guide", "page.md"), sentence);
+  await fs.writeFile(path.join(root, "other.md"), sentence);
+  const scopedClient = await startServer({ VALE_CONFIG_PATH: ini, VALE_MCP_ALLOWED_ROOTS: root });
+  try {
+    const matched = await scopedClient.callTool({
+      name: "check_file",
+      arguments: { path: path.join(root, "docs", "guide", "page.md") },
+    });
+    assert.notEqual(matched.isError, true, JSON.stringify(matched.content));
+    assert.ok(matched.structuredContent.issues.length >= 1, "[docs/guide/*.md] did not apply to its file");
+
+    const unmatched = await scopedClient.callTool({
+      name: "check_file",
+      arguments: { path: path.join(root, "other.md") },
+    });
+    assert.notEqual(unmatched.isError, true, JSON.stringify(unmatched.content));
+    assert.equal(unmatched.structuredContent.issues.length, 0, "a section applied to a file it does not match");
+  } finally {
+    await scopedClient.close();
+  }
+});
+
 test("check_file rejects unsupported formats, including uppercase and image types", async () => {
   for (const name of ["a.adoc", "b.rst", "c.html", "d.docx", "E.DOCX", "f.png", "g.svg", "h.yml"]) {
     const filePath = path.join(workRoot, name);
