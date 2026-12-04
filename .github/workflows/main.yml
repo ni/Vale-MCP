@@ -68,7 +68,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           git -c core.autocrlf=true diff --exit-code -- build/
-          $untracked = git -c core.autocrlf=true status --porcelain --untracked-files=all -- build/
+          $untracked = git ls-files --others --exclude-standard -- build/
           if ($untracked) {
             throw "Unexpected untracked build files:`n$untracked"
           }
