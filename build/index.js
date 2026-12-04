@@ -180,44 +180,29 @@ function createValeNotInstalledResponse(error) {
         ],
     };
 }
+/** Vale 3.29.0 code for "StylesPath does not exist" (reported on stderr, exit 2). */
+const VALE_STYLES_PATH_MISSING = "E201";
 /**
- * Check if an error is an E100 styles directory error
- */
-function isStylesDirectoryError(errorMessage) {
-    // E100 errors typically contain these patterns
-    return /E100|does not exist|Runtime error/i.test(errorMessage);
-}
-/**
- * Builds the CallToolResult for a caught linting error, with dedicated
- * guidance when it looks like Vale's styles directory hasn't been synced.
+ * Builds the CallToolResult for a caught linting error. A missing StylesPath
+ * gets structured guidance to run the manual sync outside this server.
  */
 function handleValeLintError(error) {
     if (isValeUnavailableError(error)) {
         return createValeNotInstalledResponse(error);
     }
-    const errorMessage = error instanceof Error ? error.message : "Unknown error";
-    if (isStylesDirectoryError(errorMessage)) {
+    if (error instanceof ValeToolError && error.details?.vale_code === VALE_STYLES_PATH_MISSING) {
         return {
             isError: true,
             content: [
                 {
                     type: "text",
-                    text: `❌ **Vale configuration error**
-
-${errorMessage}
-
-This error indicates that Vale's styles directory is missing or the configured packages haven't been downloaded yet.
-
-**Solution:**
-Download the style packages yourself, outside this server, using the trusted configuration:
-
-\`\`\`
-vale --config="<path-to-trusted .vale.ini>" sync
-\`\`\`
-
-After \`vale sync\` completes, try \`check_file\` again.
-
-For more information, see: https://vale.sh/docs/topics/packages/`,
+                    text: JSON.stringify({
+                        ...error.toJSON(),
+                        guidance: "Vale's StylesPath is missing, so the configured style packages are not available locally. " +
+                            "Synchronize them outside this server using the approved configuration, then run check_file again: " +
+                            'vale --config="<path-to-approved-.vale.ini>" sync. ' +
+                            "This server never runs vale sync. See https://vale.sh/docs/topics/packages/",
+                    }),
                 },
             ],
         };

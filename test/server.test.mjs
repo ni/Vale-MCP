@@ -115,6 +115,29 @@ test("check_text rejects extensions Vale cannot lint", async () => {
   assert.equal(errorCodeOf(result), "UNSUPPORTED_FORMAT");
 });
 
+test("missing StylesPath returns structured EXECUTION_FAILED with manual sync guidance", needsVale, async () => {
+  const missingRoot = path.join(path.dirname(workRoot), "missing-styles");
+  await fs.mkdir(missingRoot, { recursive: true });
+  const missingIni = path.join(missingRoot, ".vale.ini");
+  await fs.writeFile(missingIni, "StylesPath = not-synced\n");
+  await fs.writeFile(path.join(workRoot, "missing-styles.md"), "# Missing\n");
+  const missingClient = await startServer({ VALE_CONFIG_PATH: missingIni, VALE_MCP_ALLOWED_ROOTS: workRoot });
+  try {
+    const result = await missingClient.callTool({
+      name: "check_file",
+      arguments: { path: path.join(workRoot, "missing-styles.md") },
+    });
+    assert.equal(result.isError, true);
+    const body = JSON.parse(result.content[0].text);
+    assert.equal(body.error_code, "EXECUTION_FAILED");
+    assert.equal(body.details?.vale_code, "E201");
+    assert.match(body.message, /doesn't exist/);
+    assert.match(body.guidance, /vale --config="<path-to-approved-\.vale\.ini>" sync/);
+  } finally {
+    await missingClient.close();
+  }
+});
+
 test("supported formats are linted with a known rule violation, in any extension case", needsVale, async () => {
   const styleRoot = path.join(path.dirname(workRoot), "formats");
   await fs.mkdir(path.join(styleRoot, "styles", "Probe"), { recursive: true });
