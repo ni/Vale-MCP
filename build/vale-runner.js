@@ -1,129 +1,316 @@
-import { exec } from "child_process";
-import { promisify } from "util";
+// NI-ONLY: Vale execution uses argument arrays (no shell), a restricted
+// environment, timeouts, and an output cap. Callers never choose the config,
+// executable, or sync destination; see security.ts.
+import { spawn } from "child_process";
 import * as fs from "fs/promises";
-import * as fsSync from "fs";
 import * as path from "path";
-const execAsync = promisify(exec);
-// Cache for Vale installation check
-let valeInstallCache = {
-    checked: false,
-    installed: false,
-};
+import { MAX_LINT_SOURCE_BYTES, ValeToolError, assertLintableExtension, assertTrustedConfig, buildSyncPlan, parseValeVersion, resolveAuthorizedFile, resolveValeExecutable, verifyApprovedVersion, } from "./security.js";
+const VERSION_TIMEOUT_MS = 15_000;
+const LINT_TIMEOUT_MS = 120_000;
+const SYNC_TIMEOUT_MS = 300_000;
+const MAX_STDOUT_BYTES = 10 * 1024 * 1024;
+const MAX_STDERR_CHARS = 64 * 1024;
+/** Only these variables reach the Vale process. VALE_MCP_* and secrets are excluded. */
+const CHILD_ENV_ALLOWLIST = new Set([
+    "PATH",
+    "SYSTEMROOT",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "HOME",
+    "TEMP",
+    "TMP",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "NODE_EXTRA_CA_CERTS",
+    "REQUESTS_CA_BUNDLE",
+]);
+let valeInstallCache;
 /**
- * Checks if Vale is installed and accessible (with caching)
+ * Returns a copy of the environment that Vale may inherit.
+ */
+export function buildChildEnv(source) {
+    const env = {};
+    for (const [key, value] of Object.entries(source)) {
+        if (value !== undefined && CHILD_ENV_ALLOWLIST.has(key.toUpperCase())) {
+            env[key] = value;
+        }
+    }
+    return env;
+}
+let approvedVersionCheck;
+/**
+ * Runs `vale --version` once per process and requires the approved version.
+ * Every lint and sync call depends on this check.
+ */
+function verifyExecutableVersion(command) {
+    approvedVersionCheck ??= (async () => {
+        const run = await spawnVale(command, ["--version"], {
+            cwd: process.cwd(),
+            timeoutMs: VERSION_TIMEOUT_MS,
+        });
+        if (run.exitCode !== 0) {
+            throw new ValeToolError("EXECUTION_FAILED", run.stderr || `vale --version exited with code ${run.exitCode}`);
+        }
+        const version = parseValeVersion(run.stdout);
+        verifyApprovedVersion(version);
+        return version;
+    })().catch((error) => {
+        approvedVersionCheck = undefined;
+        throw error;
+    });
+    return approvedVersionCheck;
+}
+/**
+ * Runs the resolved, version-verified Vale executable with an argument array.
+ * No shell is used. A non-zero exit code is returned to the caller, because Vale
+ * uses it to report that issues were found.
+ */
+export async function runVale(args, options) {
+    const executable = await resolveValeExecutable();
+    await verifyExecutableVersion(executable.command);
+    return spawnVale(executable.command, args, options);
+}
+function spawnVale(command, args, options) {
+    return new Promise((resolve, reject) => {
+        const child = spawn(command, [...args], {
+            cwd: options.cwd,
+            env: buildChildEnv(process.env),
+            shell: false,
+            windowsHide: true,
+            stdio: ["pipe", "pipe", "pipe"],
+        });
+        let stdout = "";
+        let stderr = "";
+        let stdoutBytes = 0;
+        let settled = false;
+        let timer;
+        const settle = (action) => {
+            if (settled) {
+                return;
+            }
+            settled = true;
+            if (timer) {
+                clearTimeout(timer);
+            }
+            action();
+        };
+        const abort = (error) => {
+            child.kill();
+            settle(() => reject(error));
+        };
+        timer = setTimeout(() => {
+            abort(new ValeToolError("TIMEOUT", `Vale did not finish within ${Math.round(options.timeoutMs / 1000)} seconds.`));
+        }, options.timeoutMs);
+        child.stdout.setEncoding("utf8");
+        child.stdout.on("data", (chunk) => {
+            if (settled) {
+                return;
+            }
+            stdoutBytes += Buffer.byteLength(chunk, "utf8");
+            if (stdoutBytes > MAX_STDOUT_BYTES) {
+                abort(new ValeToolError("OUTPUT_LIMIT", `Vale output exceeded ${MAX_STDOUT_BYTES} bytes.`));
+                return;
+            }
+            stdout += chunk;
+        });
+        child.stderr.setEncoding("utf8");
+        child.stderr.on("data", (chunk) => {
+            if (stderr.length < MAX_STDERR_CHARS) {
+                stderr += chunk.slice(0, MAX_STDERR_CHARS - stderr.length);
+            }
+        });
+        // Vale can exit before it reads stdin. The exit code reports the outcome.
+        child.stdin.on("error", () => undefined);
+        child.stdin.end(options.input ?? "");
+        child.on("error", (error) => {
+            const message = error.code === "ENOENT"
+                ? "The configured Vale executable could not be found. Check VALE_EXECUTABLE."
+                : `Vale could not be started: ${error.message}`;
+            settle(() => reject(new ValeToolError("EXECUTION_FAILED", message)));
+        });
+        child.on("close", (exitCode) => {
+            settle(() => resolve({ stdout, stderr: stderr.trim(), exitCode }));
+        });
+    });
+}
+/**
+ * Checks if Vale is installed and accessible (cached for the process lifetime).
  */
 export async function checkValeInstalled() {
-    // Return cached result if already checked
-    if (valeInstallCache.checked) {
-        return {
-            installed: valeInstallCache.installed,
-            version: valeInstallCache.version,
-            error: valeInstallCache.error,
-        };
-    }
-    // Perform the check
+    valeInstallCache ??= await probeVale();
+    return valeInstallCache;
+}
+async function probeVale() {
     try {
-        const { stdout } = await execAsync("vale --version");
-        valeInstallCache = {
-            checked: true,
-            installed: true,
-            version: stdout.trim(),
-        };
+        const executable = await resolveValeExecutable();
+        const version = await verifyExecutableVersion(executable.command);
+        return { installed: true, executable, version };
     }
     catch (error) {
-        valeInstallCache = {
-            checked: true,
+        return {
             installed: false,
-            error: error instanceof Error
-                ? error.message
-                : "Vale not found in PATH. To install Vale, go to https://vale.sh/docs/vale-cli/installation/",
+            error: error instanceof Error ? error.message : "Vale could not be started.",
         };
     }
-    return {
-        installed: valeInstallCache.installed,
-        version: valeInstallCache.version,
-        error: valeInstallCache.error,
-    };
 }
 /**
  * Clear the Vale installation cache (useful for testing or if Vale is installed after server start)
  */
 export function clearValeInstallCache() {
-    valeInstallCache = {
-        checked: false,
-        installed: false,
-    };
+    valeInstallCache = undefined;
+    approvedVersionCheck = undefined;
 }
 /**
- * Runs vale sync to download styles and packages
+ * Runs vale sync for the trusted configuration only. The destination is the
+ * StylesPath inside the config directory, and every package must be approved.
  */
-export async function syncValeStyles(configPath) {
-    try {
-        // Build command
-        let command = "vale sync";
-        let workingDir = process.cwd();
-        // If config path provided, use its directory as working dir
-        if (configPath) {
-            try {
-                await fs.access(configPath, fsSync.constants.R_OK);
-                workingDir = path.dirname(path.resolve(configPath));
-                command += ` --config="${configPath}"`;
-            }
-            catch {
-                // Config path doesn't exist or isn't readable, use default
-                console.error(`Warning: Config path ${configPath} is not accessible`);
-            }
-        }
-        console.error(`Running: ${command}`);
-        console.error(`Working directory: ${workingDir}`);
-        const { stdout, stderr } = await execAsync(command, {
-            cwd: workingDir,
-        });
-        const output = stdout + (stderr ? `\n${stderr}` : "");
-        return {
-            success: true,
-            message: "Vale styles synchronized successfully",
-            output: output.trim(),
-        };
-    }
-    catch (error) {
-        const errorMsg = error instanceof Error ? error.message : "Unknown error";
+export async function syncValeStyles(scope) {
+    const configPath = await assertTrustedConfig(scope.callerConfigPath, scope.trustedConfigPath);
+    const plan = await buildSyncPlan(configPath, (filePath) => fs.readFile(filePath, "utf8"));
+    const run = await runVale(["sync", `--config=${plan.configPath}`], {
+        cwd: plan.configDirectory,
+        timeoutMs: SYNC_TIMEOUT_MS,
+    });
+    const output = [run.stdout.trim(), run.stderr].filter((part) => part.length > 0).join("\n");
+    if (run.exitCode !== 0) {
         return {
             success: false,
             message: "Failed to sync Vale styles",
-            error: errorMsg,
+            error: output || `vale sync exited with code ${run.exitCode}`,
         };
     }
+    return {
+        success: true,
+        message: "Vale styles synchronized successfully",
+        output,
+        packages: plan.packages,
+        styles_directory: plan.stylesDirectory,
+    };
 }
 /**
  * Strips markdown code fence formatting from Vale's JSON output
  */
 function stripCodeFence(output) {
-    // Remove ```json and ``` if present
     return output.replace(/^```json\s*\n?/, "").replace(/\n?```\s*$/, "").trim();
 }
 /**
- * Parses Vale's JSON output and handles errors
+ * Splits Vale's output into top-level JSON objects. Vale prints a second
+ * object after a fatal error, so JSON.parse on the whole output is not enough.
+ * Braces inside strings are ignored.
  */
-function parseValeOutput(output) {
-    try {
-        const cleanedOutput = stripCodeFence(output);
-        if (!cleanedOutput) {
-            return {};
+export function splitJsonObjects(text) {
+    const objects = [];
+    let depth = 0;
+    let start = -1;
+    let inString = false;
+    let escaped = false;
+    for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        if (inString) {
+            if (escaped) {
+                escaped = false;
+            }
+            else if (ch === "\\") {
+                escaped = true;
+            }
+            else if (ch === '"') {
+                inString = false;
+            }
+            continue;
         }
-        return JSON.parse(cleanedOutput);
+        if (ch === '"' && depth > 0) {
+            inString = true;
+        }
+        else if (ch === "{") {
+            if (depth === 0) {
+                start = i;
+            }
+            depth++;
+        }
+        else if (ch === "}") {
+            depth--;
+            if (depth < 0) {
+                throw new Error("Unbalanced braces in Vale output.");
+            }
+            if (depth === 0) {
+                objects.push(JSON.parse(text.slice(start, i + 1)));
+            }
+        }
+        else if (depth === 0 && !/\s/.test(ch)) {
+            throw new Error(`Unexpected character outside a JSON object: "${ch}".`);
+        }
+    }
+    if (depth !== 0 || inString) {
+        throw new Error("Unterminated JSON object in Vale output.");
+    }
+    return objects;
+}
+/** Vale's fatal error object: Code and Text strings, with no per-file issue arrays. */
+function isFatalValeObject(obj) {
+    return (typeof obj.Code === "string" &&
+        typeof obj.Text === "string" &&
+        !Object.values(obj).some((value) => Array.isArray(value)));
+}
+function findFatalInStderr(stderr) {
+    if (stderr.trim() === "") {
+        return undefined;
+    }
+    try {
+        return splitJsonObjects(stderr).find(isFatalValeObject);
+    }
+    catch {
+        return undefined;
+    }
+}
+/**
+ * Converts a Vale run into per-file issues. Throws EXECUTION_FAILED for fatal
+ * errors and for output that cannot be parsed.
+ */
+function interpretValeRun(run) {
+    let objects;
+    try {
+        objects = splitJsonObjects(stripCodeFence(run.stdout));
     }
     catch (error) {
-        throw new Error(`Failed to parse Vale JSON output: ${error instanceof Error ? error.message : "Unknown error"}`);
+        const detail = run.stderr || (error instanceof Error ? error.message : "Unknown error");
+        throw new ValeToolError("EXECUTION_FAILED", `Failed to parse Vale output: ${detail}`);
     }
+    // Vale writes fatal errors (such as E100) to stderr and leaves stdout as "{}".
+    const fatal = objects.find(isFatalValeObject) ?? findFatalInStderr(run.stderr);
+    if (run.exitCode !== null && run.exitCode > 1 && !fatal) {
+        throw new ValeToolError("EXECUTION_FAILED", `Vale exited with code ${run.exitCode}${run.stderr ? `: ${run.stderr}` : "."}`);
+    }
+    if (fatal) {
+        throw new ValeToolError("EXECUTION_FAILED", `Vale reported ${String(fatal.Code)}: ${String(fatal.Text)}`, {
+            vale_code: String(fatal.Code),
+        });
+    }
+    if (objects.length === 0 && run.exitCode !== 0) {
+        throw new ValeToolError("EXECUTION_FAILED", `Vale exited with code ${run.exitCode}${run.stderr ? `: ${run.stderr}` : "."}`);
+    }
+    const merged = {};
+    for (const obj of objects) {
+        for (const [filePath, issues] of Object.entries(obj)) {
+            if (Array.isArray(issues)) {
+                merged[filePath] = [...(merged[filePath] ?? []), ...issues];
+            }
+        }
+    }
+    return merged;
 }
 /**
  * Normalizes Vale issues to a more user-friendly format
  */
 function normalizeIssues(issues) {
     const normalized = [];
-    for (const filePath in issues) {
-        const fileIssues = issues[filePath];
+    for (const fileIssues of Object.values(issues)) {
+        if (!Array.isArray(fileIssues)) {
+            continue;
+        }
         for (const issue of fileIssues) {
             normalized.push({
                 line: issue.Line,
@@ -217,145 +404,78 @@ function formatValeResults(issues, summary, context) {
     return output;
 }
 /**
- * Runs Vale on a file at a specific path
+ * Reads an authorized file through one open handle. The type and size checks
+ * apply to the same file that is read, and the bytes are passed to Vale on stdin,
+ * so Vale never reopens the path after authorization.
  */
-export async function checkFile(filePath, configPath) {
-    // Verify file exists and is readable
+async function readAuthorizedSource(filePath) {
+    const handle = await fs.open(filePath, "r");
     try {
-        await fs.access(filePath, fsSync.constants.R_OK);
-    }
-    catch {
-        throw new Error(`File not found or not readable: ${filePath}`);
-    }
-    // Resolve to absolute path
-    const absolutePath = path.isAbsolute(filePath)
-        ? filePath
-        : path.resolve(process.cwd(), filePath);
-    // Build Vale command
-    let command = `vale --output=JSON`;
-    // Only use --config if explicitly provided (e.g., from VALE_CONFIG_PATH env var)
-    // Otherwise let Vale do its natural upward search from the file's location
-    if (configPath) {
-        command += ` --config="${configPath}"`;
-        console.error(`Using explicit config: ${configPath}`);
-    }
-    else {
-        console.error(`Letting Vale search for config from: ${path.dirname(absolutePath)}`);
-    }
-    command += ` "${absolutePath}"`;
-    // Run Vale from the file's directory so it searches upward from there
-    const execOptions = {
-        encoding: 'utf-8',
-        cwd: path.dirname(absolutePath)
-    };
-    // Execute Vale
-    let stdout = "";
-    try {
-        const result = await execAsync(command, execOptions);
-        stdout = typeof result.stdout === 'string' ? result.stdout : result.stdout.toString('utf-8');
-    }
-    catch (error) {
-        // Vale returns non-zero exit code when there are issues
-        // But it still outputs JSON to stdout
-        const execError = error;
-        if (execError.stdout) {
-            stdout = execError.stdout;
+        const stat = await handle.stat();
+        if (!stat.isFile()) {
+            throw new ValeToolError("NOT_A_FILE", `${path.basename(filePath)} is not a regular file.`);
         }
-        else {
-            const errorMessage = execError.stderr || execError.message || "Unknown error";
-            throw new Error(`Vale execution failed: ${errorMessage}`);
+        if (stat.size > MAX_LINT_SOURCE_BYTES) {
+            throw new ValeToolError("OUTPUT_LIMIT", `${path.basename(filePath)} is ${stat.size} bytes; the limit is ${MAX_LINT_SOURCE_BYTES} bytes.`);
         }
+        const bytes = await handle.readFile();
+        if (bytes.length > MAX_LINT_SOURCE_BYTES) {
+            throw new ValeToolError("OUTPUT_LIMIT", `${path.basename(filePath)} grew past the limit of ${MAX_LINT_SOURCE_BYTES} bytes while it was read.`);
+        }
+        return bytes.toString("utf8");
     }
-    // Parse output
-    const rawOutput = parseValeOutput(stdout);
-    const issues = normalizeIssues(rawOutput);
-    const summary = generateSummary(issues);
-    const formatted = formatValeResults(issues, summary, absolutePath);
-    return {
-        formatted,
-        file: absolutePath,
-        issues,
-        summary,
-    };
+    finally {
+        await handle.close();
+    }
 }
 /**
- * Runs Vale on text passed directly (via stdin)
+ * Lints a file. The path must resolve inside an approved root, and the config
+ * must be the trusted one.
  */
-export async function checkText(text, textFileExt, configPath) {
-    // Check to see of any text was sent
+export async function checkFile(requestedPath, scope) {
+    const filePath = await resolveAuthorizedFile(requestedPath);
+    const configPath = await assertTrustedConfig(scope.callerConfigPath, scope.trustedConfigPath);
+    // Vale matches [*.ext] sections case-sensitively, so the lowercase extension selects the rules.
+    const lowerExtension = path.extname(filePath).toLowerCase();
+    const source = await readAuthorizedSource(filePath);
+    const run = await runVale(["--output=JSON", `--ext=${lowerExtension}`, `--config=${configPath}`], {
+        cwd: path.dirname(configPath),
+        timeoutMs: LINT_TIMEOUT_MS,
+        input: source,
+    });
+    const issues = normalizeIssues(interpretValeRun(run));
+    const summary = generateSummary(issues);
+    const formatted = formatValeResults(issues, summary, filePath);
+    return { formatted, file: filePath, issues, summary };
+}
+/**
+ * Lints text passed on stdin. An optional extension selects Vale's format
+ * handler and follows the same extension policy as check_file.
+ */
+export async function checkText(text, textFileExt, scope) {
     if (!text || text.trim() === "") {
-        throw new Error(`No text found to check. Make sure the text has content that is not only whitespace.`);
+        throw new ValeToolError("INVALID_INPUT", "No text found to check. Make sure the text has content that is not only whitespace.");
     }
-    // Now build the Vale command, starting with the command and adding arguments based on the parameters
-    let command = `vale`;
-    if (textFileExt) {
-        // Clean the provided file extension and
-        //  confirm it's in a valid format,
-        //  such as: "md", ".md", "txt", ".txt", or "docx"
-        let normalizedExt;
-        const trimmedExt = textFileExt.trim();
-        const extPattern = /^\.?[a-zA-Z0-9]+$/;
-        if (extPattern.test(trimmedExt)) {
-            // If a file extension is provided, we can use Vale's --ext flag to help it apply the correct rules
-            normalizedExt = trimmedExt.startsWith(".") ? trimmedExt : `.${trimmedExt}`;
-            command += ` --ext="${normalizedExt}"`;
-            console.error(`Using file extension for Vale: ${normalizedExt}`);
+    const args = ["--output=JSON"];
+    const trimmedExt = textFileExt?.trim() ?? "";
+    if (trimmedExt !== "") {
+        if (!/^\.?[a-zA-Z0-9]+$/.test(trimmedExt)) {
+            throw new ValeToolError("INVALID_INPUT", `Vale doesn't allow a text file extension of: "${textFileExt}". Allowed format is an optional leading dot followed by letters and digits.`);
         }
-        else {
-            // If the provided extension is not valid, throw an exception
-            throw new Error(`Vale doesn't allow a text file extension of: "${textFileExt}". Allowed format is an optional leading dot followed by letters and digits.`);
-        }
+        const normalizedExt = (trimmedExt.startsWith(".") ? trimmedExt : `.${trimmedExt}`).toLowerCase();
+        assertLintableExtension(normalizedExt, "check_text");
+        args.push(`--ext=${normalizedExt}`);
     }
-    if (configPath) {
-        command += ` --config="${configPath}"`;
-        console.error(`Using explicit config: ${configPath}`);
-    }
-    else {
-        console.error(`Using Vale defaults or searching for config from current directory`);
-    }
-    // add output argument to command
-    command += ` --output=JSON`;
-    // Execute Vale with text as stdin
-    const execOptions = {
-        encoding: 'utf-8',
-        cwd: process.cwd()
-    };
-    let stdout = "";
-    try {
-        const result = await new Promise((resolve, reject) => {
-            const child = exec(command, execOptions, (error, stdout, stderr) => {
-                if (error && !stdout) {
-                    // Only reject if there's no output (means Vale failed to run)
-                    reject(error);
-                }
-                else {
-                    // Vale returns non-zero exit code when there are issues, but still outputs JSON
-                    const stdoutStr = typeof stdout === 'string' ? stdout : stdout?.toString('utf-8') || '';
-                    const stderrStr = typeof stderr === 'string' ? stderr : stderr?.toString('utf-8') || '';
-                    resolve({ stdout: stdoutStr, stderr: stderrStr });
-                }
-            });
-            // Write text to stdin and close
-            child.stdin?.write(text);
-            child.stdin?.end();
-        });
-        stdout = result.stdout;
-    }
-    catch (error) {
-        const execError = error;
-        const errorMessage = execError.stderr || execError.message || "Unknown error";
-        throw new Error(`Vale execution failed: ${errorMessage}`);
-    }
-    // Parse output
-    const rawOutput = parseValeOutput(stdout);
-    const issues = normalizeIssues(rawOutput);
+    const configPath = await assertTrustedConfig(scope.callerConfigPath, scope.trustedConfigPath);
+    args.push(`--config=${configPath}`);
+    const run = await runVale(args, {
+        cwd: path.dirname(configPath),
+        timeoutMs: LINT_TIMEOUT_MS,
+        input: text,
+    });
+    const issues = normalizeIssues(interpretValeRun(run));
     const summary = generateSummary(issues);
     const formatted = formatValeResults(issues, summary, `text input`);
-    return {
-        formatted,
-        file: `stdin`,
-        issues,
-        summary,
-    };
+    return { formatted, file: `stdin`, issues, summary };
 }
 //# sourceMappingURL=vale-runner.js.map

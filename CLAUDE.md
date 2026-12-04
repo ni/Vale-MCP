@@ -8,15 +8,25 @@ linting to AI coding assistants (Claude Desktop, Cursor, etc.) over stdio.
 - `src/index.ts` — MCP server entry point, built on the high-level `McpServer`
   API (`registerTool`, zod input/output schemas — not the low-level `Server`
   class, which the SDK now marks `@deprecated` for anything but advanced use
-  cases). Handles CLI flags (`--debug`, `--help`, `--version`) and resolves
-  the active `.vale.ini` on startup.
-- `src/vale-runner.ts` — shell wrapper around the `vale` binary: install
-  detection, `check_file`, `check_text`, `vale sync`.
-- `src/config.ts` — config discovery/loading (`VALE_CONFIG_PATH` env var,
-  upward search for `.vale.ini`).
+  cases). Handles CLI flags (`--debug`, `--help`, `--version`,
+  `--verify-integrity`) and resolves the trusted `.vale.ini` on startup.
+- `src/vale-runner.ts` — runs the `vale` binary with an argument array (no
+  shell) and a restricted child environment: install detection, `check_file`,
+  `check_text`, `vale sync`.
+- `src/security.ts` — the policy layer: approved roots (`C:\dev` plus
+  `VALE_MCP_ALLOWED_ROOTS`), file/extension checks, trusted-config comparison,
+  package approval, sync destination checks, and executable resolution. Add
+  new access rules here, not in the tool handlers.
+- `src/config.ts` — config discovery (`VALE_CONFIG_PATH`, then cwd `.vale.ini`)
+  and `resolveTrustedConfig`.
+- `src/identity.ts` — NI package name, binary name, and upstream provenance.
+- `src/integrity.ts` — SHA-256 manifest of `build/` (`build/integrity.json`)
+  and its verification. Detects modification; it is not a signature.
 - `src/types.ts` — shared TypeScript types.
 - Build output goes to `build/` (compiled JS is committed — the `bin` entry
-  point `vale-cli` points at `build/index.js`).
+  point `ni-vale-mcp` points at `build/index.js`). `npm run build` also writes
+  `build/integrity.json`, so rebuild after any `src/` change.
+- The server is stdio-only. There is no HTTP transport in this build.
 
 ### Tools exposed
 
@@ -28,21 +38,26 @@ linting to AI coding assistants (Claude Desktop, Cursor, etc.) over stdio.
 
 ### Config resolution priority
 
-1. Per-file discovery from the file's own directory (`check_file`)
-2. `VALE_CONFIG_PATH` env var
-3. `.vale.ini` in `process.cwd()`
-4. Vale's own defaults / upward search
+1. `VALE_CONFIG_PATH` env var, when it points to a readable file. An invalid
+   value is an error, not a fallback.
+2. `.vale.ini` in `process.cwd()`
+
+There is no per-file discovery and no upward search. Every tool uses the same
+trusted config. A `config_path` argument is accepted only if it matches it.
 
 ## Commands
 
 ```bash
-npm run build          # tsc + chmod the built entry point executable
+npm run build           # tsc, then write build/integrity.json
 npm run watch           # tsc --watch
-npm start                # run build/index.js
-npm run install:global  # npm link, exposes `vale-cli` globally
+npm start               # run build/index.js
+npm test                # build + tests in test/ (needs Vale on PATH)
+npm run verify-integrity # check build/ against build/integrity.json
 ```
 
-No test suite currently exists.
+Tests live in `test/` (not `src/`, because `tsconfig` sets `rootDir: src`)
+and import from `build/`. They use Node's built-in test runner. CI does not
+run them; CI runs `npm run build` and fails if `build/` differs from git.
 
 ## Conventions
 

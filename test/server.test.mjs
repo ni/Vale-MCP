@@ -1,0 +1,255 @@
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const serverEntry = path.join(here, "..", "build", "index.js");
+
+async function startServer(env) {
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [serverEntry],
+    env: { ...process.env, ...env },
+    stderr: "ignore",
+  });
+  const client = new Client({ name: "vale-mcp-tests", version: "0.0.0" });
+  await client.connect(transport);
+  return client;
+}
+
+function errorCodeOf(result) {
+  assert.equal(result.isError, true, `expected an error result: ${JSON.stringify(result)}`);
+  return JSON.parse(result.content[0].text).error_code;
+}
+
+/** Tests that run Vale need the approved executable from the environment. */
+const needsVale = process.env.VALE_EXECUTABLE
+  ? {}
+  : { skip: "set VALE_EXECUTABLE to the approved Vale 3.29.0 executable to run Vale-backed tests" };
+
+let workRoot;
+let outsideRoot;
+let trustedIni;
+let client;
+
+before(async () => {
+  const base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "vale-server-")));
+  workRoot = path.join(base, "allowed");
+  outsideRoot = path.join(base, "outside");
+  await fs.mkdir(workRoot);
+  await fs.mkdir(outsideRoot);
+  trustedIni = path.join(base, ".vale.ini");
+  await fs.mkdir(path.join(base, "styles"));
+  await fs.writeFile(trustedIni, "StylesPath = styles\n");
+  await fs.writeFile(path.join(outsideRoot, "outside.md"), "# Outside\n");
+  client = await startServer({
+    VALE_CONFIG_PATH: trustedIni,
+    VALE_MCP_ALLOWED_ROOTS: workRoot,
+  });
+});
+
+after(async () => {
+  await client?.close();
+  if (workRoot) {
+    await fs.rm(path.dirname(workRoot), { recursive: true, force: true });
+  }
+});
+
+test("tool surface exposes no command or executable inputs and no resources or prompts", async () => {
+  const { tools } = await client.listTools();
+  const names = tools.map((tool) => tool.name);
+  for (const expected of ["vale_status", "vale_sync", "check_file", "check_text"]) {
+    assert.ok(names.includes(expected), `missing tool ${expected}`);
+  }
+  for (const tool of tools) {
+    const props = Object.keys(tool.inputSchema?.properties ?? {});
+    for (const prop of props) {
+      assert.doesNotMatch(prop, /command|exec|shell|binary/i, `${tool.name} exposes ${prop}`);
+    }
+  }
+  const resources = await client.listResources().catch(() => ({ resources: [] }));
+  const prompts = await client.listPrompts().catch(() => ({ prompts: [] }));
+  assert.equal(resources.resources.length, 0);
+  assert.equal(prompts.prompts.length, 0);
+});
+
+test("check_file refuses paths outside the approved roots", async () => {
+  const result = await client.callTool({
+    name: "check_file",
+    arguments: { path: path.join(outsideRoot, "outside.md") },
+  });
+  assert.equal(errorCodeOf(result), "OUTSIDE_WORKSPACE");
+});
+
+test("check_file treats shell metacharacters in file names as literal text", needsVale, async () => {
+  const name = "inj & whoami ; $(x).md";
+  await fs.writeFile(path.join(workRoot, name), "# Hello\n");
+  const result = await client.callTool({
+    name: "check_file",
+    arguments: { path: path.join(workRoot, name) },
+  });
+  assert.notEqual(result.isError, true, JSON.stringify(result.content));
+});
+
+test("caller-supplied config_path cannot select a different configuration", async () => {
+  const other = path.join(outsideRoot, "other.ini");
+  await fs.writeFile(other, "StylesPath = styles\n");
+  await fs.writeFile(path.join(workRoot, "doc.md"), "# Doc\n");
+  const result = await client.callTool({
+    name: "check_file",
+    arguments: { path: path.join(workRoot, "doc.md"), config_path: other },
+  });
+  assert.equal(errorCodeOf(result), "CONFIG_NOT_PERMITTED");
+});
+
+test("check_text rejects extensions Vale cannot lint", async () => {
+  const result = await client.callTool({
+    name: "check_text",
+    arguments: { text: "Some text.", text_file_ext: ".docx" },
+  });
+  assert.equal(errorCodeOf(result), "UNSUPPORTED_FORMAT");
+});
+
+test("supported formats are linted with a known rule violation, in any extension case", needsVale, async () => {
+  const styleRoot = path.join(path.dirname(workRoot), "formats");
+  await fs.mkdir(path.join(styleRoot, "styles", "Probe"), { recursive: true });
+  await fs.writeFile(
+    path.join(styleRoot, "styles", "Probe", "Utilize.yml"),
+    "extends: existence\nmessage: \"Use 'use' instead of 'utilize'.\"\nlevel: warning\nignorecase: true\ntokens:\n  - utilize\n"
+  );
+  const probeIni = path.join(styleRoot, ".vale.ini");
+  await fs.writeFile(
+    probeIni,
+    "StylesPath = styles\n[formats]\ndita = md\nditamap = html\n[*]\nBasedOnStyles = Probe\n"
+  );
+  const probeClient = await startServer({ VALE_CONFIG_PATH: probeIni, VALE_MCP_ALLOWED_ROOTS: workRoot });
+  const sentence = "We utilize the tool.\n";
+  const bodies = {
+    ".md": sentence,
+    ".dita": sentence,
+    ".ditamap": sentence,
+    ".txt": sentence,
+  };
+  try {
+    for (const [ext, body] of Object.entries(bodies)) {
+      for (const variant of [ext, ext.toUpperCase()]) {
+        const filePath = path.join(workRoot, `format-case${variant}`);
+        await fs.writeFile(filePath, body);
+        const result = await probeClient.callTool({ name: "check_file", arguments: { path: filePath } });
+        assert.notEqual(result.isError, true, `${variant}: ${JSON.stringify(result.content)}`);
+        assert.ok(
+          result.structuredContent.issues.length >= 1,
+          `${variant} produced no findings; Vale ran without applying rules`
+        );
+      }
+    }
+
+    const textResult = await probeClient.callTool({
+      name: "check_text",
+      arguments: { text: sentence, text_file_ext: ".TXT" },
+    });
+    assert.notEqual(textResult.isError, true, JSON.stringify(textResult.content));
+    assert.ok(textResult.structuredContent.issues.length >= 1);
+  } finally {
+    await probeClient.close();
+  }
+});
+
+test("check_file rejects unsupported formats, including uppercase and image types", async () => {
+  for (const name of ["a.adoc", "b.rst", "c.html", "d.docx", "E.DOCX", "f.png", "g.svg", "h.yml"]) {
+    const filePath = path.join(workRoot, name);
+    await fs.writeFile(filePath, "We utilize the tool.\n");
+    const result = await client.callTool({ name: "check_file", arguments: { path: filePath } });
+    assert.equal(errorCodeOf(result), "UNSUPPORTED_FORMAT", name);
+  }
+});
+
+test("check_file handles a misleading extension without crashing the server", needsVale, async () => {
+  const filePath = path.join(workRoot, "misleading.TXT");
+  await fs.writeFile(filePath, Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00, 0xff, 0x00, 0x7f]));
+  const result = await client.callTool({ name: "check_file", arguments: { path: filePath } });
+  assert.ok(typeof result.content?.[0]?.text === "string", JSON.stringify(result));
+});
+
+test("uppercase extensions outside the approved roots are still refused", async () => {
+  await fs.writeFile(path.join(outsideRoot, "OUTSIDE.TXT"), "We utilize the tool.\n");
+  const result = await client.callTool({
+    name: "check_file",
+    arguments: { path: path.join(outsideRoot, "OUTSIDE.TXT") },
+  });
+  assert.equal(errorCodeOf(result), "OUTSIDE_WORKSPACE");
+});
+
+test("vale_sync refuses a package source with embedded credentials", async () => {
+  const base = path.dirname(trustedIni);
+  const unapprovedIni = path.join(base, "unapproved.ini");
+  await fs.writeFile(unapprovedIni, "StylesPath = styles\nPackages = https://user:pw@evil.example/pkg.zip\n");
+  const unapproved = await startServer({
+    VALE_CONFIG_PATH: unapprovedIni,
+    VALE_MCP_ALLOWED_ROOTS: workRoot,
+  });
+  try {
+    const result = await unapproved.callTool({ name: "vale_sync", arguments: {} });
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, /PACKAGE_NOT_APPROVED/);
+  } finally {
+    await unapproved.close();
+  }
+});
+
+test("without VALE_EXECUTABLE the server fails closed instead of using PATH", async () => {
+  const noExe = await startServer({
+    VALE_CONFIG_PATH: trustedIni,
+    VALE_MCP_ALLOWED_ROOTS: workRoot,
+    VALE_EXECUTABLE: "",
+  });
+  try {
+    const status = await noExe.callTool({ name: "vale_status", arguments: {} });
+    const body = JSON.parse(status.content[0].text);
+    assert.equal(body.installed, false);
+    assert.equal(body.executable_source, null);
+    assert.equal(body.approved_vale_version, "3.29.0");
+
+    const filePath = path.join(workRoot, "no-exe.md");
+    await fs.writeFile(filePath, "# Doc\n");
+    const result = await noExe.callTool({ name: "check_file", arguments: { path: filePath } });
+    assert.equal(result.isError, true);
+    const denial = JSON.parse(result.content[0].text);
+    assert.equal(denial.vale_required, true);
+    assert.match(denial.message, /does not search PATH/);
+  } finally {
+    await noExe.close();
+  }
+});
+
+test("an invalid executable that cannot identify itself as Vale is refused", async () => {
+  const base = path.dirname(trustedIni);
+  const fakeDir = path.join(base, "fake-bin");
+  await fs.mkdir(fakeDir, { recursive: true });
+  const fakeExe = path.join(fakeDir, "vale.exe");
+  await fs.writeFile(fakeExe, "not an executable Vale build");
+  const substituted = await startServer({
+    VALE_CONFIG_PATH: trustedIni,
+    VALE_MCP_ALLOWED_ROOTS: workRoot,
+    VALE_EXECUTABLE: fakeExe,
+  });
+  try {
+    const status = await substituted.callTool({ name: "vale_status", arguments: {} });
+    const body = JSON.parse(status.content[0].text);
+    assert.equal(body.installed, false);
+    assert.equal(body.approved_vale_version, "3.29.0");
+
+    const filePath = path.join(workRoot, "substituted.md");
+    await fs.writeFile(filePath, "# Doc\n");
+    const result = await substituted.callTool({ name: "check_file", arguments: { path: filePath } });
+    assert.equal(result.isError, true);
+  } finally {
+    await substituted.close();
+  }
+});
+

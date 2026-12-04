@@ -1,9 +1,83 @@
-name: "Run TODO to Issue"
-on: [push, pull_request]
+name: "NI Vale MCP CI"
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: pwsh
+
 jobs:
-    build:
-        runs-on: "ubuntu-latest"
-        steps:
-            - uses: "actions/checkout@v3"
-            - name: "TODO to Issue"
-              uses: "alstr/todo-to-issue-action@v4"
+  verify:
+    name: "Build and Security Verification"
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: "Check out repository"
+        uses: "actions/checkout@11d5960a326750d5838078e36cf38b85af677262" # v4
+        with:
+          persist-credentials: false
+
+      - name: "Set up Node.js 22"
+        uses: "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020" # v4.4.0
+        with:
+          node-version: 22
+
+      - name: "Install npm dependencies"
+        run: npm ci --ignore-scripts
+
+      - name: "Install approved Vale CLI 3.29.0"
+        run: choco install vale --version=3.29.0 -y
+
+      - name: "Resolve approved vale.exe and set VALE_EXECUTABLE"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (-not $env:ChocolateyInstall) { throw 'ChocolateyInstall is not set.' }
+          $root = Join-Path $env:ChocolateyInstall 'lib\vale'
+          $candidates = @(Get-ChildItem -Path $root -Filter 'vale.exe' -Recurse -File)
+          if ($candidates.Count -ne 1) {
+            throw "Expected exactly one vale.exe under $root, found $($candidates.Count)."
+          }
+          $exe = $candidates[0].FullName
+          $version = (& $exe --version | Out-String).Trim()
+          if ($version -ne 'vale version 3.29.0') {
+            throw "Unexpected Vale version: '$version'"
+          }
+          "VALE_EXECUTABLE=$exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Using approved Vale at $exe ($version)"
+
+      - name: "Build TypeScript and integrity manifest"
+        run: npm run build
+
+      - name: "Check generated build output is committed and unchanged"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          git -c core.autocrlf=true diff --exit-code -- build/
+          $untracked = git -c core.autocrlf=true status --porcelain --untracked-files=all -- build/
+          if ($untracked) {
+            throw "Unexpected untracked build files:`n$untracked"
+          }
+
+      - name: "Run unit and security tests"
+        run: npm test
+
+      - name: "Verify build integrity manifest"
+        run: npm run verify-integrity
+
+      - name: "Audit npm dependencies"
+        run: npm audit --audit-level=high

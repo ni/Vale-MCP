@@ -1,0 +1,9 @@
+export declare const NI_PACKAGE_NAME = "@ni/vale-mcp";
+export declare const NI_SERVER_NAME = "ni-vale-mcp";
+export declare const NI_BIN_NAME = "ni-vale-mcp";
+export declare const NI_REPOSITORY = "https://github.com/ni/Vale-MCP";
+export declare const NI_VERSION = "0.2.0-ni.1";
+export declare const UPSTREAM_PACKAGE_NAME = "vale-mcp";
+export declare const UPSTREAM_VERSION = "0.1.0";
+export declare const UPSTREAM_REPOSITORY = "https://github.com/chrischinchilla/vale-mcp";
+//# sourceMappingURL=identity.d.ts.map

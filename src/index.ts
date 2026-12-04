@@ -4,13 +4,12 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { checkValeInstalled, checkFile, checkText, syncValeStyles } from "./vale-runner.js";
-import {
-  loadConfig,
-  verifyConfigFile,
-  resolveConfigPath,
-  findValeIniInWorkingDir,
-} from "./config.js";
+import { checkValeInstalled, checkFile, checkText, syncValeStyles, CallerScope } from "./vale-runner.js";
+import { loadConfig, resolveTrustedConfig } from "./config.js";
+import { NI_SERVER_NAME } from "./identity.js";
+import { ValeToolError, getConfiguredRoots, buildSyncPlan, APPROVED_VALE_VERSION } from "./security.js";
+import { readFile } from "node:fs/promises";
+import { verifyIntegrity } from "./integrity.js";
 import * as path from "path";
 import * as fs from "fs";
 import { fileURLToPath } from "url";
@@ -34,30 +33,43 @@ Vale MCP Server v${VERSION}
 A Model Context Protocol server for Vale prose linting.
 
 Usage:
-  vale-cli [options]
+  ni-vale-mcp [options]
 
 Options:
   --debug, --verbose, -v    Enable debug logging
   --help, -h                Show this help message
   --version                 Show version number
+  --verify-integrity        Check build/ files against build/integrity.json and exit
 
 The server communicates via stdio for MCP protocol.
 
-Configuration priority:
-  1. Per-file: Config discovered from file's directory (check_file)
-  2. Server-wide: VALE_CONFIG_PATH environment variable
-  3. Working directory: .vale.ini in process.cwd()
-  4. Vale defaults: Global config or built-in rules
+Configuration:
+  One trusted .vale.ini is used by every tool. Callers cannot choose another.
+  1. VALE_CONFIG_PATH, if it points to a readable file
+  2. .vale.ini in the working directory
+  There is no upward search and no fallback when VALE_CONFIG_PATH is invalid.
+  A config_path argument is accepted only if it matches the trusted config.
+
+File access:
+  Files must resolve inside C:\\dev (Windows) or an entry in VALE_MCP_ALLOWED_ROOTS.
+  Only .md, .dita, .ditamap, .xml, and .txt files are linted. Extension matching is case-insensitive.
+  .ditamap needs a [*.ditamap] section and ditamap = html in the trusted config.
+  .adoc, .rst, .html, .docx, .png, and .svg are rejected.
 
 Environment variables:
-  VALE_CONFIG_PATH    Path to specific .vale.ini file (overrides auto-detection)
+  VALE_CONFIG_PATH                  Trusted .vale.ini file
+  VALE_MCP_ALLOWED_ROOTS            Extra absolute roots, separated by the path delimiter
+  VALE_EXECUTABLE                   Absolute path to the approved vale executable (required; no PATH fallback).
+                                    Must report Vale ${APPROVED_VALE_VERSION}. Install with: choco install vale --version ${APPROVED_VALE_VERSION}
+
+Packages for vale_sync come only from the Packages key in the trusted .vale.ini.
 
 Example:
   # Use specific config file
-  VALE_CONFIG_PATH=/path/to/.vale.ini vale-cli
+  VALE_CONFIG_PATH=/path/to/.vale.ini ni-vale-mcp
 
   # Enable debug logging
-  vale-cli --debug
+  ni-vale-mcp --debug
 
 Documentation: https://vale.sh/docs/
 `);
@@ -68,6 +80,23 @@ Documentation: https://vale.sh/docs/
 if (args.includes("--version")) {
   console.error(VERSION);
   process.exit(0);
+}
+
+// Verify build output against build/integrity.json and exit
+if (args.includes("--verify-integrity")) {
+  verifyIntegrity()
+    .then((result) => {
+      console.error(
+        result.ok
+          ? `Integrity OK: ${result.checked} files match build/integrity.json.`
+          : `Integrity FAILED:\n  ${result.problems.join("\n  ")}`
+      );
+      process.exit(result.ok ? 0 : 1);
+    })
+    .catch((error: unknown) => {
+      console.error("Integrity check could not run:", error);
+      process.exit(1);
+    });
 }
 
 /**
@@ -132,17 +161,12 @@ function getInstallationInstructions(): {
     case "win32":
       instructions.methods = [
         {
-          name: "Chocolatey",
-          command: "choco install vale",
+          name: "Chocolatey (approved)",
+          command: `choco install vale --version ${APPROVED_VALE_VERSION} --yes`,
         },
         {
-          name: "Scoop",
-          command: "scoop install vale",
-        },
-        {
-          name: "Download binary",
-          command: "Download from GitHub releases",
-          url: "https://github.com/errata-ai/vale/releases",
+          name: "Set the approved executable",
+          command: `$env:VALE_EXECUTABLE = "C:\\ProgramData\\chocolatey\\lib\\vale\\tools\\vale.exe"  (adjust to your install path)`,
         },
       ];
       break;
@@ -160,19 +184,35 @@ function getInstallationInstructions(): {
 }
 
 /**
+ * Lists the packages from the trusted config's Packages key, for vale_status.
+ * Returns null when the config cannot be read or validated.
+ */
+async function readTrustedConfigPackages(): Promise<string[] | null> {
+  if (!valeConfigPath) {
+    return null;
+  }
+  try {
+    const plan = await buildSyncPlan(valeConfigPath, (filePath) => readFile(filePath, "utf8"));
+    return plan.packages;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Helper function to generate "Vale not installed" error response
  */
-function createValeNotInstalledResponse(): CallToolResult {
+function createValeNotInstalledResponse(reason?: string): CallToolResult {
   return {
     isError: true,
     content: [
       {
         type: "text",
         text: JSON.stringify({
-          error: "Vale is not installed or not found in PATH",
+          error: `The approved Vale executable is not available. Set VALE_EXECUTABLE to Vale ${APPROVED_VALE_VERSION}.`,
           vale_required: true,
           installation_instructions: getInstallationInstructions(),
-          message: "Please install Vale to use this feature. Vale is a command-line tool for prose linting.",
+          message: `${reason ? `${reason} ` : ""}Vale must be installed and configured by an administrator. The server does not search PATH for Vale.`,
         }, null, 2),
       },
     ],
@@ -192,8 +232,11 @@ function isStylesDirectoryError(errorMessage: string): boolean {
  * guidance when it looks like Vale's styles directory hasn't been synced.
  */
 function handleValeLintError(error: unknown): CallToolResult {
+  if (isValeUnavailableError(error)) {
+    return createValeNotInstalledResponse(error.message);
+  }
+
   const errorMessage = error instanceof Error ? error.message : "Unknown error";
-  const errorDetails = error instanceof Error ? error.stack : "No details available";
 
   if (isStylesDirectoryError(errorMessage)) {
     return {
@@ -227,14 +270,36 @@ For more information, see: https://vale.sh/docs/topics/packages/`,
     };
   }
 
+  return toStructuredErrorResult(error);
+}
+
+/** True when the approved Vale executable is missing or fails identity checks. */
+function isValeUnavailableError(error: unknown): error is ValeToolError {
+  return (
+    error instanceof ValeToolError &&
+    (error.code === "EXECUTABLE_NOT_CONFIGURED" || error.code === "EXECUTABLE_NOT_TRUSTED")
+  );
+}
+
+/**
+ * Returns a stable JSON error for ValeToolError. Other errors are reported
+ * without a stack trace, so internal paths are not exposed.
+ */
+function toStructuredErrorResult(error: unknown): CallToolResult {
+  if (error instanceof ValeToolError) {
+    return {
+      isError: true,
+      content: [{ type: "text", text: JSON.stringify(error.toJSON()) }],
+    };
+  }
   return {
     isError: true,
     content: [
       {
         type: "text",
         text: JSON.stringify({
-          error: errorMessage,
-          details: errorDetails,
+          error_code: "EXECUTION_FAILED",
+          message: error instanceof Error ? error.message : "Unknown error",
         }),
       },
     ],
@@ -243,9 +308,14 @@ For more information, see: https://vale.sh/docs/topics/packages/`,
 
 // Initialize the MCP server
 const server = new McpServer({
-  name: "vale-mcp",
+  name: NI_SERVER_NAME,
   version: VERSION,
 });
+
+/** Trusted config is fixed at startup. Callers may only repeat it. */
+function callerScope(callerConfigPath: string | undefined): CallerScope {
+  return { callerConfigPath, trustedConfigPath: valeConfigPath };
+}
 
 server.registerTool(
   "vale_status",
@@ -270,12 +340,18 @@ server.registerTool(
             installed: valeCheck.installed,
             version: valeCheck.version,
             platform: process.platform,
+            executable_source: valeCheck.executable ? "VALE_EXECUTABLE" : null,
+            executable_sha256: valeCheck.executable?.sha256 ?? null,
+            trusted_config: valeConfigPath ?? null,
+            approved_roots: getConfiguredRoots(),
+            approved_vale_version: APPROVED_VALE_VERSION,
+            approved_packages: await readTrustedConfigPackages(),
             installation_instructions: valeCheck.installed
               ? null
               : getInstallationInstructions(),
             message: valeCheck.installed
               ? `Vale is installed and ready to use (${valeCheck.version})`
-              : "Vale is not installed. Please install it to use Vale linting tools.",
+              : `The approved Vale executable is not available: ${valeCheck.error ?? "unknown error"}`,
           }, null, 2),
         },
       ],
@@ -287,13 +363,13 @@ server.registerTool(
   "vale_sync",
   {
     description:
-      "Download Vale styles and packages by running 'vale sync'. Use this when you see errors about missing styles directories (E100 errors like 'The path does not exist'). This command reads the .vale.ini configuration and downloads the required style packages.",
+      "Download Vale styles and packages by running 'vale sync'. Use this when you see errors about missing styles directories (E100 errors like 'The path does not exist'). Syncs the trusted .vale.ini only. Packages must be approved, and styles are written inside that config's directory.",
     inputSchema: {
       config_path: z
         .string()
         .optional()
         .describe(
-          "Optional path to .vale.ini file. If not provided, uses the server's configured path or searches in the current directory."
+          "Optional. Must match the server's trusted .vale.ini. Other paths are rejected."
         ),
     },
     annotations: {
@@ -305,15 +381,15 @@ server.registerTool(
   async ({ config_path }) => {
     debug(`vale_sync called - config_path: ${config_path}`);
 
-    const valeCheck = await checkValeInstalled();
-    if (!valeCheck.installed) {
-      return createValeNotInstalledResponse();
+    let syncResult: Awaited<ReturnType<typeof syncValeStyles>>;
+    try {
+      syncResult = await syncValeStyles(callerScope(config_path));
+    } catch (error) {
+      if (isValeUnavailableError(error)) {
+        return createValeNotInstalledResponse(error.message);
+      }
+      return toStructuredErrorResult(error);
     }
-
-    const effectiveConfigPath = config_path || valeConfigPath;
-    const syncResult = await syncValeStyles(effectiveConfigPath);
-
-    debug(`vale_sync result - success: ${syncResult.success}`);
 
     if (syncResult.success) {
       return {
@@ -361,12 +437,12 @@ server.registerTool(
     description:
       "Lint a file at a specific path against Vale style rules. Returns issues found with their locations and severity. If Vale is not installed, returns error with installation guidance.",
     inputSchema: {
-      path: z.string().describe("Absolute or relative path to the file to check"),
+      path: z.string().describe("Absolute path to the file to check. Must be inside C:\\dev or VALE_MCP_ALLOWED_ROOTS."),
       config_path: z
         .string()
         .optional()
         .describe(
-          "Optional path to .vale.ini file. If not provided, Vale will search for .vale.ini starting from the file's directory and moving upward through parent directories."
+          "Optional. Must match the server's trusted .vale.ini. Other paths are rejected."
         ),
     },
     annotations: {
@@ -377,15 +453,8 @@ server.registerTool(
   async ({ path: filePath, config_path }) => {
     debug(`check_file called - path: ${filePath}, config_path: ${config_path}`);
 
-    const valeCheck = await checkValeInstalled();
-    if (!valeCheck.installed) {
-      return createValeNotInstalledResponse();
-    }
-
     try {
-      // Only pass config_path if explicitly provided by the user
-      // This allows Vale to use its natural upward search from the file's directory
-      const result = await checkFile(filePath, config_path);
+      const result = await checkFile(filePath, callerScope(config_path));
 
       debug(`check_file result - file: ${result.file}, issues found: ${result.issues.length}, errors: ${result.summary.errors}, warnings: ${result.summary.warnings}, suggestions: ${result.summary.suggestions}`);
 
@@ -419,13 +488,13 @@ server.registerTool(
         .string()
         .optional()
         .describe(
-          "Optional file extension for Vale to apply when checking the text (e.g., '.md', '.txt'). This can help Vale apply file format-specific rules if needed."
+          "Optional file extension that selects Vale's format handler: .md, .dita, .ditamap, .xml, or .txt. Other extensions are rejected."
         ),
       config_path: z
         .string()
         .optional()
         .describe(
-          "Optional path to .vale.ini file. If not provided, uses the server's configured path or searches in the current directory."
+          "Optional. Must match the server's trusted .vale.ini. Other paths are rejected."
         ),
     },
     annotations: {
@@ -436,16 +505,8 @@ server.registerTool(
   async ({ text, text_file_ext, config_path }) => {
     debug(`check_text called - text length: ${text?.length}, text_file_ext: ${text_file_ext}, config_path: ${config_path}`);
 
-    const valeCheck = await checkValeInstalled();
-    if (!valeCheck.installed) {
-      return createValeNotInstalledResponse();
-    }
-
     try {
-      // Use the provided config_path if given, otherwise fall back to the
-      // server's configured path since there's no file directory to search from
-      const effectiveConfigPath = config_path !== undefined ? config_path : valeConfigPath;
-      const result = await checkText(text, text_file_ext, effectiveConfigPath);
+      const result = await checkText(text, text_file_ext, callerScope(config_path));
 
       debug(`check_text result - issues found: ${result.issues.length}, errors: ${result.summary.errors}, warnings: ${result.summary.warnings}, suggestions: ${result.summary.suggestions}`);
 
@@ -472,10 +533,20 @@ server.registerTool(
  * Initialize Vale configuration
  */
 async function initializeValeConfig(): Promise<void> {
-  // Check if Vale is installed
+  // The trusted config does not depend on Vale, so resolve it even when Vale is unavailable.
+  const resolution = await resolveTrustedConfig(config.configPath);
+  if (resolution.path) {
+    valeConfigPath = resolution.path;
+    console.error(`Trusted Vale config (${resolution.source}): ${valeConfigPath}`);
+  } else {
+    console.error(`WARNING: ${resolution.warning}`);
+    console.error("check_file and check_text return NO_TRUSTED_CONFIG until a trusted config is available.");
+    console.error("");
+  }
+
   const valeCheck = await checkValeInstalled();
   if (!valeCheck.installed) {
-    console.error("WARNING: Vale is not installed or not in PATH");
+    console.error("WARNING: Vale is not available from VALE_EXECUTABLE");
     console.error("The server will start, but linting tools will not work until Vale is installed.");
     console.error("");
     console.error("Installation instructions:");
@@ -496,42 +567,6 @@ async function initializeValeConfig(): Promise<void> {
   }
 
   console.error(`Vale version: ${valeCheck.version}`);
-
-  // Priority 1: Check for VALE_CONFIG_PATH environment variable
-  if (config.configPath) {
-    const resolvedPath = resolveConfigPath(config.configPath);
-    if (await verifyConfigFile(resolvedPath)) {
-      valeConfigPath = resolvedPath;
-      console.error(`Using Vale config from VALE_CONFIG_PATH: ${valeConfigPath}`);
-      return;
-    } else {
-      console.error(`WARNING: VALE_CONFIG_PATH points to non-existent file: ${config.configPath}`);
-    }
-  }
-
-  // Priority 2: Check for .vale.ini in the current working directory
-  const workingDirConfig = await findValeIniInWorkingDir();
-
-  if (workingDirConfig) {
-    // Use .vale.ini from working directory
-    valeConfigPath = workingDirConfig;
-    console.error(`Using .vale.ini from working directory: ${valeConfigPath}`);
-  } else {
-    // No .vale.ini found - warn but continue
-    console.error("WARNING: No .vale.ini file found in the current working directory");
-    console.error(`Current working directory: ${process.cwd()}`);
-    console.error("");
-    console.error("Vale will use default settings or search parent directories.");
-    console.error("For best results, create a .vale.ini file in your project directory.");
-    console.error("");
-    console.error("Example .vale.ini:");
-    console.error("  StylesPath = styles");
-    console.error("  Packages = write-good, proselint");
-    console.error("");
-    console.error("  [*]");
-    console.error("  BasedOnStyles = write-good, proselint");
-    console.error("");
-  }
 }
 
 /**
@@ -554,6 +589,9 @@ async function main() {
       console.error("🐛 Debug mode enabled\n");
     }
 
+    // Fail closed on invalid VALE_MCP_ALLOWED_ROOTS entries
+    getConfiguredRoots();
+
     // Initialize Vale configuration
     await initializeValeConfig();
 
@@ -572,4 +610,6 @@ async function main() {
   }
 }
 
-main();
+if (!args.includes("--verify-integrity")) {
+  main();
+}

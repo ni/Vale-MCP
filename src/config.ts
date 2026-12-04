@@ -54,3 +54,50 @@ export function resolveConfigPath(configPath: string): string {
   return path.resolve(process.cwd(), configPath);
 }
 
+export interface TrustedConfigResolution {
+  /** Canonical path of the trusted .vale.ini, when one is available. */
+  path?: string;
+  source: "VALE_CONFIG_PATH" | "working-directory" | "none";
+  warning?: string;
+}
+
+async function toRealFile(candidate: string): Promise<string | undefined> {
+  try {
+    const real = await fs.realpath(candidate);
+    return (await fs.stat(real)).isFile() ? real : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Picks the one configuration that every tool uses. VALE_CONFIG_PATH wins when
+ * set. If it is set but invalid, there is no fallback, so the result has no
+ * trusted path. Otherwise the .vale.ini in the working directory is used.
+ * There is no upward search.
+ */
+export async function resolveTrustedConfig(
+  envConfigPath: string | undefined,
+  cwd: string = process.cwd()
+): Promise<TrustedConfigResolution> {
+  if (envConfigPath) {
+    const real = await toRealFile(resolveConfigPath(envConfigPath));
+    if (real) {
+      return { path: real, source: "VALE_CONFIG_PATH" };
+    }
+    return {
+      source: "none",
+      warning: `VALE_CONFIG_PATH does not point to a readable file: ${envConfigPath}. No trusted configuration is active, and there is no fallback.`,
+    };
+  }
+
+  const workingDirIni = await toRealFile(path.join(cwd, ".vale.ini"));
+  if (workingDirIni) {
+    return { path: workingDirIni, source: "working-directory" };
+  }
+  return {
+    source: "none",
+    warning: `No .vale.ini found in ${cwd}. Set VALE_CONFIG_PATH or start the server from a project directory that contains one.`,
+  };
+}
+

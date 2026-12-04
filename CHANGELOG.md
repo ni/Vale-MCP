@@ -1,5 +1,52 @@
 # Changelog
 
+## Version 0.2.0-ni.1 - NI security hardening
+
+### NI-only changes
+
+This is a non-upstream change. See [.github/UPSTREAM.md](.github/UPSTREAM.md).
+
+- **Package identity:** renamed to `@ni/vale-mcp`, version `0.2.0-ni.1`,
+  `private: true` (not published to npm), binary `ni-vale-mcp`, repository
+  `ni/Vale-MCP`. Removed the `install:global`, `uninstall:global`, and
+  `prepublishOnly` scripts. `author` still credits upstream.
+- **Command execution:** `vale` runs with an argument array and no shell.
+  Tool callers cannot supply commands, executables, or resources. The child
+  process receives a restricted environment.
+- **File access:** `check_file` reads only files inside `C:\dev` (Windows) or
+  `VALE_MCP_ALLOWED_ROOTS`. Invalid root entries stop the server at startup.
+- **Config:** one trusted configuration. Removed per-file discovery and the
+  upward search. An invalid `VALE_CONFIG_PATH` is an error. Tool-supplied
+  `config_path` must match the trusted configuration.
+- **`vale_sync`:** downloads only approved libraries (`Microsoft` by default,
+  plus `VALE_MCP_APPROVED_PACKAGES`) from approved URL prefixes
+  (`VALE_MCP_APPROVED_PACKAGE_URLS`). Writes only within the trusted styles
+  directory.
+- **Executable pinning:** `VALE_EXECUTABLE` (absolute path) and
+  `VALE_EXECUTABLE_SHA256` (expected hash).
+- **Integrity:** `npm run build` writes `build/integrity.json`;
+  `--verify-integrity` checks it.
+- **Dependencies:** `npm audit fix` cleared all 10 reported vulnerabilities.
+  `@modelcontextprotocol/sdk` 1.30.0 → 1.32.2 and `zod` → 4.6.7 (transitive
+  locks; `package.json` ranges unchanged).
+- **CI:** `.github/workflows/main.yml` is now "NI Vale MCP CI" with a single
+  read-only `verify` job on `windows-latest`. It installs Vale 3.29.0 through
+  Chocolatey, sets `VALE_EXECUTABLE` to the resolved `vale.exe`, and runs build,
+  tests, integrity verification, and `npm audit --audit-level=high`. Actions are
+  pinned to commit SHAs, `persist-credentials` is disabled, and the TODO-to-Issue
+  job was removed. The build step fails if `build/` differs from git.
+- **Tests:** `npm test` covers the policy layer, integrity checks, and the
+  stdio server. A symlink-escape test is skipped where symlinks are not
+  permitted.
+- **Documentation:** removed the Streamable HTTP deployment guide from
+  `.github/README.md`. HTTP is not implemented in this build.
+
+### Behavior changes
+
+- Only `.md`, `.dita`, and `.xml` are linted. `.txt`, `.adoc`, `.rst`, and
+  `.html` now return `UNSUPPORTED_FORMAT`. `.ditamap` is rejected.
+- `check_text` requires a trusted configuration.
+
 ## Version 0.1.0 - Major refactoring and improvements
 
 ### Added
