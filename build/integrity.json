@@ -3,10 +3,10 @@
   "files": {
     "config.js": "502d5b8e40944e7082734a09f2cff9dcc54b2a8f680feb4f03d2613db4ac7c6e",
     "identity.js": "dfdc757d1bca10bb10938bdf18369fdcd200f79ce5d4c2a280a14cbdbd20346f",
-    "index.js": "6a0a639da11914d45e020cf90a51df8b73f0180f7ec10231b90fcbcda2d53015",
+    "index.js": "fb0bd80f6b9cc831e05b8c3a07bd802bc8eae83ddd467d33f596d2b7e0e1d961",
     "integrity.js": "bb426315a6c38d18c1d8d96b4f0bd4310726746fc4ae5418897782f21b6b2e23",
-    "security.js": "442ad13099f6cc67d02b557d37416112158b130d60d259cb3da10ca5819df043",
+    "security.js": "4f429b3cd61d086196866cca0b9939e8bd07364a06720efaf86b45e84a80d18a",
     "types.js": "01ae2a5b120382f9a648ced7ee8507493a134f216d100fc61600c6c9738235d2",
-    "vale-runner.js": "82988d6670570cfdba9a56ec8c435ecd7bab93da59253111a51ad9f85f1daec7"
+    "vale-runner.js": "32c2dc2ce35c7b4ddac6fc456c162b2b2f2105e10d40f4fb2cfaa8908de2aa17"
   }
 }

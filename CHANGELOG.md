@@ -16,6 +16,15 @@
   and retry `check_file`.
 - **Error codes:** `PACKAGE_NOT_APPROVED` and `DESTINATION_NOT_APPROVED` were
   removed.
+- **Stable error codes:** the "approved Vale executable is not available"
+  response now includes `error_code` (`EXECUTABLE_NOT_CONFIGURED` or
+  `EXECUTABLE_NOT_TRUSTED`) again, so clients can branch on it.
+- **Bounded source reads:** `check_file` reads at most
+  `MAX_LINT_SOURCE_BYTES + 1` bytes from the authorized handle. It no longer
+  calls `readFile()` on the whole file.
+- **Format list:** `.xml` was removed from the allowlist. XML needs an external
+  converter, which this server does not run. The supported formats are `.md`,
+  `.dita`, `.ditamap`, and `.txt`.
 
 ## Version 0.2.0-ni.1 - NI security hardening (not released)
 
@@ -75,7 +84,7 @@ This is a non-upstream change. See [.github/UPSTREAM.md](.github/UPSTREAM.md).
 
 ### Behavior changes
 
-- Lintable formats are `.md`, `.dita`, `.ditamap`, `.xml`, and `.txt`
+- Lintable formats are `.md`, `.dita`, `.ditamap`, and `.txt`
   (case-insensitive). `.adoc`, `.rst`, `.html`, `.docx`, `.png`, and `.svg` now
   return `UNSUPPORTED_FORMAT`.
 - `check_text` requires a trusted configuration.

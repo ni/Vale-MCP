@@ -46,9 +46,9 @@ Configuration:
 
 File access:
   Files must resolve inside C:\\dev (Windows) or an entry in VALE_MCP_ALLOWED_ROOTS.
-  Only .md, .dita, .ditamap, .xml, and .txt files are linted. Extension matching is case-insensitive.
+  Only .md, .dita, .ditamap, and .txt files are linted. Extension matching is case-insensitive.
   .ditamap needs a [*.ditamap] section and ditamap = html in the trusted config.
-  .adoc, .rst, .html, .docx, .png, and .svg are rejected.
+  .xml, .adoc, .rst, .html, .docx, .png, and .svg are rejected.
 
 Environment variables:
   VALE_CONFIG_PATH                  Trusted .vale.ini file
@@ -163,17 +163,18 @@ function getInstallationInstructions() {
 /**
  * Helper function to generate "Vale not installed" error response
  */
-function createValeNotInstalledResponse(reason) {
+function createValeNotInstalledResponse(error) {
     return {
         isError: true,
         content: [
             {
                 type: "text",
                 text: JSON.stringify({
+                    error_code: error.code,
                     error: `The approved Vale executable is not available. Set VALE_EXECUTABLE to Vale ${APPROVED_VALE_VERSION}.`,
                     vale_required: true,
                     installation_instructions: getInstallationInstructions(),
-                    message: `${reason ? `${reason} ` : ""}Vale must be installed and configured by an administrator. The server does not search PATH for Vale.`,
+                    message: `${error.message} Vale must be installed and configured by an administrator. The server does not search PATH for Vale.`,
                 }, null, 2),
             },
         ],
@@ -192,7 +193,7 @@ function isStylesDirectoryError(errorMessage) {
  */
 function handleValeLintError(error) {
     if (isValeUnavailableError(error)) {
-        return createValeNotInstalledResponse(error.message);
+        return createValeNotInstalledResponse(error);
     }
     const errorMessage = error instanceof Error ? error.message : "Unknown error";
     if (isStylesDirectoryError(errorMessage)) {
@@ -304,7 +305,7 @@ server.registerTool("check_text", {
         text_file_ext: z
             .string()
             .optional()
-            .describe("Optional file extension that selects Vale's format handler: .md, .dita, .ditamap, .xml, or .txt. Other extensions are rejected."),
+            .describe("Optional file extension that selects Vale's format handler: .md, .dita, .ditamap, or .txt. Other extensions are rejected."),
         config_path: z
             .string()
             .optional()

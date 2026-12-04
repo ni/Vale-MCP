@@ -44,17 +44,16 @@ export class ValeToolError extends Error {
 
 export const DEFAULT_WINDOWS_ROOT = "C:\\dev";
 
-/** Extensions Vale can lint natively or with an installed external converter. */
 /**
- * Extensions Vale can lint natively with the approved configuration.
- * .ditamap is linted only when the trusted config has a [*.ditamap] section and maps
- * ditamap = html in [formats]; without that section Vale reports no checks.
+ * Extensions Vale can lint natively with the approved configuration. This is the
+ * single authoritative allowlist. .ditamap is linted only when the trusted config
+ * has a [*.ditamap] section and maps ditamap = html in [formats]; without that
+ * section Vale reports no checks. XML is excluded: it needs an external converter.
  */
 export const LINTABLE_EXTENSIONS: readonly string[] = [
   ".md",
   ".dita",
   ".ditamap",
-  ".xml",
   ".txt",
 ];
 

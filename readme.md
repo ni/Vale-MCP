@@ -82,12 +82,11 @@ The allowlist is defined once in `src/security.ts` (`LINTABLE_EXTENSIONS`). Matc
 | `.md` | Supported | Native Vale Markdown handling. |
 | `.dita` | Supported | Linted with `dita = md` in the `[formats]` section of the trusted configuration. |
 | `.ditamap` | Supported | Linted only when the trusted configuration has `ditamap = html` in `[formats]` and a `[*.ditamap]` section. Without that section, Vale reports no checks. |
-| `.xml` | Supported | Vale's XML handling may need `xsltproc` on the MCP host. A missing dependency can appear as an E100 error. |
 | `.txt` | Supported | Native Vale plain-text handling. |
 
 Verified with synthetic content that contains a known rule violation. The test checks that Vale reports the expected finding for each format and extension case.
 
-Rejected with `UNSUPPORTED_FORMAT`: `.adoc`, `.rst`, `.html`, `.docx`, `.png`, `.svg`, and any other extension.
+Rejected with `UNSUPPORTED_FORMAT`: `.xml`, `.adoc`, `.rst`, `.html`, `.docx`, `.png`, `.svg`, and any other extension. XML needs an external converter, which this server does not run.
 
 Not in scope: image processing and OCR, and document converters. The server does not run converters and does not install them.
 
@@ -387,7 +386,7 @@ Continuous integration (`.github/workflows/main.yml`) builds the project, checks
 - Fail-closed trusted executable: no PATH lookup, and a required version check (3.29.0) before every lint.
 - Shell-free execution with a restricted child environment.
 - Trusted-configuration enforcement, including refusal of `[DEFAULT]` overrides of `StylesPath` and `Packages` (unit-level tests, offline).
-- Lint of each supported format with a known rule violation (`.md`, `.dita`, `.ditamap`, `.xml`, `.txt`, and uppercase variants).
+- Lint of each supported format with a known rule violation (`.md`, `.dita`, `.ditamap`, `.txt`, and uppercase variants).
 - Single-read `check_file` path with stdin input.
 
 **Implemented but not fully verified**
