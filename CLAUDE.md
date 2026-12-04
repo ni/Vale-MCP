@@ -12,11 +12,11 @@ linting to AI coding assistants (Claude Desktop, Cursor, etc.) over stdio.
   `--verify-integrity`) and resolves the trusted `.vale.ini` on startup.
 - `src/vale-runner.ts` — runs the `vale` binary with an argument array (no
   shell) and a restricted child environment: install detection, `check_file`,
-  `check_text`, `vale sync`.
+  `check_text`.
 - `src/security.ts` — the policy layer: approved roots (`C:\dev` plus
   `VALE_MCP_ALLOWED_ROOTS`), file/extension checks, trusted-config comparison,
-  package approval, sync destination checks, and executable resolution. Add
-  new access rules here, not in the tool handlers.
+  and executable resolution. Add new access rules here, not in the tool
+  handlers.
 - `src/config.ts` — config discovery (`VALE_CONFIG_PATH`, then cwd `.vale.ini`)
   and `resolveTrustedConfig`.
 - `src/identity.ts` — NI package name, binary name, and upstream provenance.
@@ -30,9 +30,8 @@ linting to AI coding assistants (Claude Desktop, Cursor, etc.) over stdio.
 
 ### Tools exposed
 
-- `vale_status` — check Vale is installed, with platform install instructions.
-- `vale_sync` — run `vale sync` to download style packages (fixes E100 errors).
-- `check_file` — lint a file path.
+- `check_file` — lint a file path. Style packages are not downloaded by the
+  server; run `vale --config="<path>" sync` yourself for E100 errors.
 - `check_text` — lint a text string directly. Note: Vale has no stdin support
   for this — see history entry below before changing it.
 

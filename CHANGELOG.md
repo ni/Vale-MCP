@@ -1,6 +1,27 @@
 # Changelog
 
-## Version 0.2.0-ni.1 - NI security hardening
+## Unreleased - Tool surface reduced to check_file and check_text
+
+### NI-only changes
+
+- **Removed `vale_sync`:** the server no longer downloads style packages. Run
+  `vale --config="<path>" sync` yourself, outside the server, using the trusted
+  `.vale.ini`. Removed the package-approval, sync-destination, and nested-package
+  post-check code that only the sync path used.
+- **Removed `vale_status`:** the tool surface is now exactly `check_file` and
+  `check_text`. Its `approved_packages`, `executable_source`, and
+  `executable_sha256` output is gone. The startup check still verifies the
+  Vale version.
+- **E100 guidance:** the error now tells users to run the manual sync command
+  and retry `check_file`.
+- **Error codes:** `PACKAGE_NOT_APPROVED` and `DESTINATION_NOT_APPROVED` were
+  removed.
+
+## Version 0.2.0-ni.1 - NI security hardening (not released)
+
+This version was never tagged or published. It is the implementation proposed
+in PR #4. Its package-sync and status tools were removed later; see
+[Unreleased](#unreleased---tool-surface-reduced-to-check_file-and-check_text).
 
 ### NI-only changes
 
@@ -21,18 +42,14 @@ This is a non-upstream change. See [.github/UPSTREAM.md](.github/UPSTREAM.md).
 - **Config:** one trusted configuration. Removed per-file discovery and the
   upward search. An invalid `VALE_CONFIG_PATH` is an error. Tool-supplied
   `config_path` must match the trusted configuration.
-- **`vale_sync`:** installs only the packages listed in the trusted
-  `.vale.ini` `Packages` key. Each entry must be a bare Vale library name or
-  an https URL without credentials (an optional `#sha256:` fragment pins the
-  download). A bare name is refused if a local file or directory with that name
-  exists in the configuration directory, because Vale would resolve it there.
-  Packages that request further packages are detected after the sync; their
-  nested configuration is removed and the sync reports failure. Writes only
-  within the trusted styles directory. There are no environment variables for
-  package allowlists.
+- **Style packages (removed from the tool surface):** this version proposed a
+  `vale_sync` tool. It was removed before release, so the server does not
+  download packages. Administrators run `vale sync` outside the server with the
+  trusted `.vale.ini`. Package sources and the styles directory come only from
+  that configuration. There are no environment variables for package allowlists.
 - **Executable pinning:** `VALE_EXECUTABLE` (absolute path) names the Vale
   executable. The server checks that it reports version 3.29.0. No hash is
-  checked; `vale_status` reports the SHA-256 for information only.
+  checked, and the proposed status output that reported a SHA-256 was removed.
 - **Integrity:** `npm run build` writes `build/integrity.json`;
   `--verify-integrity` checks it.
 - **Review fixes:** containment checks use Windows path rules on Windows and

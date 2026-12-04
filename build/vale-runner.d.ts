@@ -42,18 +42,6 @@ export declare function checkValeInstalled(): Promise<ValeInstallStatus>;
  */
 export declare function clearValeInstallCache(): void;
 /**
- * Runs vale sync for the trusted configuration only. The destination is the
- * StylesPath inside the config directory, and every package must be approved.
- */
-export declare function syncValeStyles(scope: CallerScope): Promise<{
-    success: boolean;
-    message: string;
-    output?: string;
-    error?: string;
-    packages?: string[];
-    styles_directory?: string;
-}>;
-/**
  * Splits Vale's output into top-level JSON objects. Vale prints a second
  * object after a fatal error, so JSON.parse on the whole output is not enough.
  * Braces inside strings are ignored.

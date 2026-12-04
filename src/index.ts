@@ -4,11 +4,10 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { checkValeInstalled, checkFile, checkText, syncValeStyles, CallerScope } from "./vale-runner.js";
+import { checkFile, checkText, checkValeInstalled, CallerScope } from "./vale-runner.js";
 import { loadConfig, resolveTrustedConfig } from "./config.js";
 import { NI_SERVER_NAME } from "./identity.js";
-import { ValeToolError, getConfiguredRoots, buildSyncPlan, APPROVED_VALE_VERSION } from "./security.js";
-import { readFile } from "node:fs/promises";
+import { ValeToolError, getConfiguredRoots, APPROVED_VALE_VERSION } from "./security.js";
 import { verifyIntegrity } from "./integrity.js";
 import * as path from "path";
 import * as fs from "fs";
@@ -62,7 +61,8 @@ Environment variables:
   VALE_EXECUTABLE                   Absolute path to the approved vale executable (required; no PATH fallback).
                                     Must report Vale ${APPROVED_VALE_VERSION}. Install with: choco install vale --version ${APPROVED_VALE_VERSION}
 
-Packages for vale_sync come only from the Packages key in the trusted .vale.ini.
+Style packages are not downloaded by this server. Run 'vale sync' yourself, outside the server,
+using the trusted .vale.ini. Packages come only from its Packages key.
 
 Example:
   # Use specific config file
@@ -184,22 +184,6 @@ function getInstallationInstructions(): {
 }
 
 /**
- * Lists the packages from the trusted config's Packages key, for vale_status.
- * Returns null when the config cannot be read or validated.
- */
-async function readTrustedConfigPackages(): Promise<string[] | null> {
-  if (!valeConfigPath) {
-    return null;
-  }
-  try {
-    const plan = await buildSyncPlan(valeConfigPath, (filePath) => readFile(filePath, "utf8"));
-    return plan.packages;
-  } catch {
-    return null;
-  }
-}
-
-/**
  * Helper function to generate "Vale not installed" error response
  */
 function createValeNotInstalledResponse(reason?: string): CallToolResult {
@@ -251,18 +235,13 @@ ${errorMessage}
 This error indicates that Vale's styles directory is missing or the configured packages haven't been downloaded yet.
 
 **Solution:**
-Run the \`vale_sync\` tool to download the required style packages:
+Download the style packages yourself, outside this server, using the trusted configuration:
 
 \`\`\`
-vale_sync
+vale --config="<path-to-trusted .vale.ini>" sync
 \`\`\`
 
-This will:
-1. Read your .vale.ini configuration
-2. Download all configured style packages
-3. Create the necessary styles directory
-
-After running \`vale_sync\`, you can try \`check_file\` again.
+After \`vale sync\` completes, try \`check_file\` again.
 
 For more information, see: https://vale.sh/docs/topics/packages/`,
         },
@@ -316,120 +295,6 @@ const server = new McpServer({
 function callerScope(callerConfigPath: string | undefined): CallerScope {
   return { callerConfigPath, trustedConfigPath: valeConfigPath };
 }
-
-server.registerTool(
-  "vale_status",
-  {
-    description:
-      "Check if Vale (vale.sh) is installed and accessible. Use this first if other Vale tools fail. Returns installation status, version if available, and installation instructions for the current platform.",
-    annotations: {
-      readOnlyHint: true,
-      openWorldHint: false,
-    },
-  },
-  async () => {
-    debug("Checking Vale installation status...");
-    const valeCheck = await checkValeInstalled();
-    debug(`Vale installed: ${valeCheck.installed}, version: ${valeCheck.version}`);
-
-    return {
-      content: [
-        {
-          type: "text",
-          text: JSON.stringify({
-            installed: valeCheck.installed,
-            version: valeCheck.version,
-            platform: process.platform,
-            executable_source: valeCheck.executable ? "VALE_EXECUTABLE" : null,
-            executable_sha256: valeCheck.executable?.sha256 ?? null,
-            trusted_config: valeConfigPath ?? null,
-            approved_roots: getConfiguredRoots(),
-            approved_vale_version: APPROVED_VALE_VERSION,
-            approved_packages: await readTrustedConfigPackages(),
-            installation_instructions: valeCheck.installed
-              ? null
-              : getInstallationInstructions(),
-            message: valeCheck.installed
-              ? `Vale is installed and ready to use (${valeCheck.version})`
-              : `The approved Vale executable is not available: ${valeCheck.error ?? "unknown error"}`,
-          }, null, 2),
-        },
-      ],
-    };
-  }
-);
-
-server.registerTool(
-  "vale_sync",
-  {
-    description:
-      "Download Vale styles and packages by running 'vale sync'. Use this when you see errors about missing styles directories (E100 errors like 'The path does not exist'). Syncs the trusted .vale.ini only. Packages must be approved, and styles are written inside that config's directory.",
-    inputSchema: {
-      config_path: z
-        .string()
-        .optional()
-        .describe(
-          "Optional. Must match the server's trusted .vale.ini. Other paths are rejected."
-        ),
-    },
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: false,
-      openWorldHint: true,
-    },
-  },
-  async ({ config_path }) => {
-    debug(`vale_sync called - config_path: ${config_path}`);
-
-    let syncResult: Awaited<ReturnType<typeof syncValeStyles>>;
-    try {
-      syncResult = await syncValeStyles(callerScope(config_path));
-    } catch (error) {
-      if (isValeUnavailableError(error)) {
-        return createValeNotInstalledResponse(error.message);
-      }
-      return toStructuredErrorResult(error);
-    }
-
-    if (syncResult.success) {
-      return {
-        content: [
-          {
-            type: "text",
-            text: `✅ **Vale sync successful**
-
-${syncResult.message}
-
-${syncResult.output ? `**Output:**\n\`\`\`\n${syncResult.output}\n\`\`\`` : ""}
-
-The styles have been downloaded and are ready to use. You can now run \`check_file\` again.`,
-          },
-        ],
-      };
-    }
-
-    return {
-      isError: true,
-      content: [
-        {
-          type: "text",
-          text: `❌ **Vale sync failed**
-
-${syncResult.message}
-
-${syncResult.error ? `**Error:**\n\`\`\`\n${syncResult.error}\n\`\`\`` : ""}
-
-Please check your .vale.ini configuration and ensure:
-1. The StylesPath is correct
-2. Packages are properly defined
-3. You have internet connectivity to download packages
-
-See Vale documentation: https://vale.sh/docs/topics/packages/`,
-        },
-      ],
-    };
-  }
-);
 
 server.registerTool(
   "check_file",
@@ -560,7 +425,7 @@ async function initializeValeConfig(): Promise<void> {
     console.error("");
     console.error(`Documentation: ${instructions.documentation}`);
     console.error("");
-    console.error("Use the 'vale_status' tool to check installation status after installing.");
+    console.error("Restart the server after installing Vale to pick up the new executable.");
     console.error("");
     // Don't exit - allow server to start
     return;

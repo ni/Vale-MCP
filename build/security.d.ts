@@ -1,4 +1,4 @@
-export type ValeErrorCode = "INVALID_INPUT" | "OUTSIDE_WORKSPACE" | "FILE_NOT_FOUND" | "NOT_A_FILE" | "PATH_CHANGED" | "UNSUPPORTED_FORMAT" | "NO_TRUSTED_CONFIG" | "CONFIG_NOT_PERMITTED" | "EXECUTABLE_NOT_CONFIGURED" | "EXECUTABLE_NOT_TRUSTED" | "EXECUTION_FAILED" | "TIMEOUT" | "OUTPUT_LIMIT" | "PACKAGE_NOT_APPROVED" | "DESTINATION_NOT_APPROVED";
+export type ValeErrorCode = "INVALID_INPUT" | "OUTSIDE_WORKSPACE" | "FILE_NOT_FOUND" | "NOT_A_FILE" | "PATH_CHANGED" | "UNSUPPORTED_FORMAT" | "NO_TRUSTED_CONFIG" | "CONFIG_NOT_PERMITTED" | "EXECUTABLE_NOT_CONFIGURED" | "EXECUTABLE_NOT_TRUSTED" | "EXECUTION_FAILED" | "TIMEOUT" | "OUTPUT_LIMIT";
 /**
  * Error with a stable code. Tool handlers return these as structured JSON.
  */
@@ -52,13 +52,6 @@ export declare function resolveAuthorizedFile(requestedPath: unknown, options?: 
  * Callers cannot select another configuration.
  */
 export declare function assertTrustedConfig(callerConfigPath: string | undefined, trustedConfigPath: string | undefined, platform?: NodeJS.Platform): Promise<string>;
-/**
- * vale_sync package list comes only from the trusted .vale.ini. This check
- * validates the shape of each entry: a bare Vale package name, or an https URL
- * without credentials whose optional fragment is a sha256 pin. Local paths and
- * other schemes are rejected.
- */
-export declare function assertPackageSource(entry: string): void;
 export interface TopLevelIniSettings {
     packages: string[];
     stylesPath?: string;
@@ -80,36 +73,13 @@ export declare function assertNoDefaultSectionKeys(settings: TopLevelIniSettings
 /** Reads the trusted configuration and refuses it if a [default] section overrides global keys. */
 export declare function assertTrustedConfigSettings(configPath: string): Promise<void>;
 /**
- * Resolves StylesPath and checks that it stays inside the config directory.
- * Works for paths that do not exist yet by resolving the nearest existing ancestor.
- */
-export declare function resolveStylesDirectory(configDirReal: string, stylesPath: string | undefined): Promise<string>;
-export interface SyncPlan {
-    configPath: string;
-    configDirectory: string;
-    stylesDirectory: string;
-    packages: string[];
-}
-/**
- * Builds a vale sync plan from the trusted configuration. Validates every package
- * source and the StylesPath destination before anything is downloaded.
- */
-export declare function buildSyncPlan(trustedConfigPath: string, readConfig: (filePath: string) => Promise<string>): Promise<SyncPlan>;
-/**
- * Vale 3.29.0 cannot be told to skip packages that a package's own configuration
- * requests. Those configurations are written to StylesPath/.vale-config/. This
- * returns the names of such files that declare Packages, or that cannot be parsed,
- * so the caller can remove them.
- */
-export declare function findNestedPackageConfigs(stylesDirectory: string): Promise<string[]>;
-/**
  * The Vale version this server is approved to run. It matches the Chocolatey
- * package `vale` 3.29.0. Other versions are rejected before any lint or sync.
+ * package `vale` 3.29.0. Other versions are rejected before any lint.
  */
 export declare const APPROVED_VALE_VERSION = "3.29.0";
 export interface ResolvedValeExecutable {
     command: string;
-    /** Informational only. Reported by vale_status; it is not a configured gate. */
+    /** Informational only. It is not a configured gate. */
     sha256: string;
 }
 /**

@@ -16,6 +16,7 @@ This project is a fork of an upstream open-source project. See [Credits and lice
 - [Configure the trusted Vale executable and configuration](#configure-the-trusted-vale-executable-and-configuration)
 - [Connect an MCP client](#connect-an-mcp-client)
 - [Tools](#tools)
+- [Style packages](#style-packages)
 - [Verify package integrity](#verify-package-integrity)
 - [Development and verification](#development-and-verification)
 - [Troubleshooting](#troubleshooting)
@@ -24,12 +25,12 @@ This project is a fork of an upstream open-source project. See [Credits and lice
 
 ## Overview
 
-The server gives an AI assistant three capabilities, plus a status check:
+The server gives an AI assistant two tools:
 
 - `check_file` lints a file inside an approved workspace root.
 - `check_text` lints text supplied in the tool call.
-- `vale_sync` downloads approved Vale style packages for the trusted configuration.
-- `vale_status` reports whether the trusted Vale executable is available.
+
+The server does not download style packages. Style packages are installed by running `vale sync` yourself, outside the server. See [Style packages](#style-packages).
 
 Features:
 
@@ -54,11 +55,11 @@ The server is designed to lint, not to change anything.
 - **Workspace restriction.** `check_file` reads only files whose resolved path is inside an approved root. The default root is `C:\dev` on Windows. Add roots with `VALE_MCP_ALLOWED_ROOTS`. Entries must be absolute paths, separated by the platform path delimiter (`;` on Windows, `:` elsewhere). An invalid entry stops the server at startup. Paths outside the roots return `OUTSIDE_WORKSPACE`. Symbolic links are resolved before the check.
 - **Single-read linting.** `check_file` opens the authorized file once, checks that it is a regular file, enforces a size limit on that same handle, and passes the bytes to Vale on stdin. Vale does not reopen the path after authorization.
 - **Trusted configuration.** One `.vale.ini` is used for every tool. The server uses `VALE_CONFIG_PATH` when it points to a readable file. Otherwise it uses the `.vale.ini` in the server's working directory. There is no upward search and no fallback when `VALE_CONFIG_PATH` is invalid. A caller-supplied `config_path` is accepted only when it matches the trusted configuration. Any other value returns `CONFIG_NOT_PERMITTED`. Only top-level `StylesPath` and `Packages` are read. A `[DEFAULT]` section (any letter case) that sets either key is refused with `CONFIG_NOT_PERMITTED`, and Vale runs with `--no-global`, so a user-level Vale configuration is ignored.
-- **Trusted Vale executable.** The server does not search `PATH`. `VALE_EXECUTABLE` must be an absolute path to a file named `vale` or `vale.exe`. If it is missing or invalid, the server fails closed with `EXECUTABLE_NOT_CONFIGURED` or `EXECUTABLE_NOT_TRUSTED`. Before each lint or sync, the server runs `--version` and requires exactly the approved version, `3.29.0`. Any other version is refused. The server also reports the file's SHA-256 in `vale_status`, for information only. It does not compare the hash against a value.
+- **Trusted Vale executable.** The server does not search `PATH`. `VALE_EXECUTABLE` must be an absolute path to a file named `vale` or `vale.exe`. If it is missing or invalid, the server fails closed with `EXECUTABLE_NOT_CONFIGURED` or `EXECUTABLE_NOT_TRUSTED`. Before each lint, the server runs `--version` and requires exactly the approved version, `3.29.0`. Any other version is refused. The server does not compare the executable's hash against a value.
 - **Shell-free execution.** Vale runs with an argument array and no shell. File names and text are never interpreted by a shell.
 - **Restricted child environment.** Vale receives only an allowlist of variables, such as `PATH`, `TEMP`, and proxy settings. `VALE_MCP_*` variables and other secrets are not passed to it.
 - **Bounded execution.** Vale runs under timeouts. Output and input sizes are limited.
-- **`vale_sync` restrictions.** Packages come only from the `Packages` key of the trusted configuration. Each entry must be a plain library name, or an `https://` URL with no embedded credentials. Styles are written only inside the styles directory of the trusted configuration. Details are in [`vale_sync`](#vale_sync).
+- **No package download.** The server never runs `vale sync` and never fetches style packages. There is no tool that downloads packages, so the server has no package-source or network-egress path of its own.
 - **Format allowlist.** Only the extensions in [Supported file extensions](#supported-file-extensions) are linted. Matching is case-insensitive.
 - **Artifact integrity.** Each build writes `build/integrity.json`. `--verify-integrity` checks the build against it. See [Verify package integrity](#verify-package-integrity).
 
@@ -70,7 +71,7 @@ The server is designed to lint, not to change anything.
 | `VALE_CONFIG_PATH` | Recommended | Absolute path to the trusted `.vale.ini`. If unset, the server uses `.vale.ini` in its working directory. |
 | `VALE_MCP_ALLOWED_ROOTS` | No | Extra absolute roots for `check_file`, separated by the path delimiter. |
 
-The server has no environment settings for `vale_sync` packages. Packages are defined only in the trusted `.vale.ini`.
+The server has no environment settings for packages. Packages are defined only in the trusted `.vale.ini`, and an administrator runs `vale sync` for it.
 
 ## Supported file extensions
 
@@ -95,8 +96,8 @@ Not in scope: image processing and OCR, and document converters. The server does
 - Node.js 22 or later and npm.
 - Vale CLI 3.29.0, the only approved version. The server refuses other versions.
 - An approved Vale 3.29.0 executable on the MCP host. The approval comes from your organization's trusted source. The server does not download Vale.
-- A trusted Vale configuration (`.vale.ini`), with the styles and packages it references. Packages can be synced with `vale_sync` or by an administrator.
-- Network access from the MCP host to approved package sources, only when running `vale_sync`.
+- A trusted Vale configuration (`.vale.ini`), with the styles and packages it references. An administrator runs `vale sync` for it outside the server.
+- Network access from the administrator's machine to approved package sources, only when running `vale sync`.
 - Windows: the `C:\dev` workspace root must exist and be readable by the account that runs the server, or `VALE_MCP_ALLOWED_ROOTS` must list the folders that contain your files.
 
 DITA Open Toolkit (DITA-OT) is not required. Vale lints `.dita` and `.ditamap` files directly. It does not call DITA-OT for the approved configuration.
@@ -157,9 +158,9 @@ This section is for NI administrators.
    & "C:\ProgramData\chocolatey\lib\vale\tools\vale.exe" --version
    ```
 
-   The output must report `3.29.0`. The server checks this before every lint or sync.
+   The output must report `3.29.0`. The server checks this before every lint.
 
-Chocolatey version pinning is not a cryptographic integrity check. The administrator must verify the package source. Optionally, compute the file's SHA-256 with `Get-FileHash -Algorithm SHA256` and record it with the approved install. `vale_status` reports the SHA-256 for comparison, but the server does not enforce it.
+Chocolatey version pinning is not a cryptographic integrity check. The administrator must verify the package source. Optionally, compute the file's SHA-256 with `Get-FileHash -Algorithm SHA256` and record it with the approved install. The server does not enforce it.
 
 ### 2. Set the server environment
 
@@ -180,7 +181,7 @@ Set the executable and configuration in the MCP client configuration or the serv
 }
 ```
 
-If `VALE_EXECUTABLE` is missing, empty, relative, not a file, not named `vale` or `vale.exe`, or reports a version other than 3.29.0, the server does not start Vale. Tools return `EXECUTABLE_NOT_CONFIGURED` or `EXECUTABLE_NOT_TRUSTED`, and `vale_status` reports the reason.
+If `VALE_EXECUTABLE` is missing, empty, relative, not a file, not named `vale` or `vale.exe`, or reports a version other than 3.29.0, the server does not start Vale. Tools return `EXECUTABLE_NOT_CONFIGURED` or `EXECUTABLE_NOT_TRUSTED` with the reason.
 
 ### 3. Configure Vale
 
@@ -201,7 +202,7 @@ BasedOnStyles = Microsoft
 BasedOnStyles = Microsoft
 ```
 
-`StylesPath` is resolved relative to the configuration file. The styles directory must stay inside the directory of the trusted configuration. `vale_sync` writes only there. Put path-scoped rules in sections such as `[docs/*.md]`; those section patterns are matched against paths relative to the configuration directory.
+`StylesPath` is resolved relative to the configuration file. The styles directory must stay inside the directory of the trusted configuration. A manual `vale sync` writes only there. Put path-scoped rules in sections such as `[docs/*.md]`; those section patterns are matched against paths relative to the configuration directory.
 
 The approved NI configuration for testing is `C:\dev\tridioff_eszegedi\.vale.ini`. Use it through `VALE_CONFIG_PATH`. Do not copy it into the repository, and do not edit it through this server.
 
@@ -251,13 +252,7 @@ Oxygen Web Author and AI Positron: the server's stdio `command`, `args`, and `en
 
 ## Tools
 
-The server exposes four tools. It exposes no resources and no prompts.
-
-### `vale_status`
-
-Reports whether the trusted Vale executable is configured, verified, and runnable. It returns the version on success. On failure it returns the reason and installation guidance.
-
-No inputs.
+The server exposes two tools: `check_file` and `check_text`. It exposes no resources, no prompts, and no tool that downloads packages or changes files.
 
 ### `check_file`
 
@@ -287,25 +282,25 @@ Returns Vale's evaluation results as structured output.
 
 Example prompt: "Check this paragraph as Markdown: [text]".
 
-### `vale_sync`
+## Style packages
 
-Runs `vale sync` for the trusted configuration to download style packages. Use it when Vale reports missing styles (E100).
+The server does not download style packages. If Vale reports missing styles (E100), an administrator runs `vale sync` for the trusted configuration, outside the server. Use the approved Vale 3.29.0 executable and the trusted `.vale.ini`:
 
-- `config_path` (optional): must match the trusted configuration when supplied. Other paths are rejected.
+```powershell
+& "C:\ProgramData\chocolatey\lib\vale\tools\vale.exe" --config="C:\path\to\approved\.vale.ini" sync
+```
 
-Restrictions:
+Then restart the MCP client or retry `check_file`.
 
-- Packages come only from the `Packages` key of the trusted `.vale.ini`. The server does not accept package names or URLs from the caller or from environment variables.
-- Each package must be a plain library name, or an `https://` URL with no embedded credentials and an optional `#sha256:<64 hex>` fragment. Local paths, `http://`, and `../` are rejected.
-- A plain library name is refused if a local file or directory with that name (or `<name>.zip`) exists in the configuration directory. Vale would otherwise resolve it as a local path.
-- Vale 3.29.0 cannot be told to skip packages requested by another package's own configuration. After the sync, any such nested configuration is removed from the styles directory and the sync reports failure. The nested package has already been downloaded by then.
-- Styles are written only inside the styles directory of the trusted configuration. The destination is checked before the command runs.
-- The server does not send document content. It runs `vale sync` with the trusted configuration, and no document text is passed to it.
-- It runs the trusted Vale executable without a shell, with the restricted child environment.
+Before you run `vale sync`:
 
-Run it only when the configuration is trusted and the network path to the package source is approved. Do not run it from an untrusted client. See the residual risks below for what cannot be observed.
+- Run it only when the configuration is trusted and the network path to the package source is approved.
+- `vale sync` may access external package sources over the network. The MCP server does not.
+- Packages are defined by the `Packages` key of the trusted `.vale.ini`. Review that key first.
+- Start the NI Vale MCP server only after the required styles are available locally.
+- Vale 3.29.0 cannot be told to skip packages requested by another package's own configuration. Vale writes such nested configuration into the styles directory, and the server cannot prevent that. Review the styles directory after the sync.
 
-## Verify package integrity
+
 
 `build/integrity.json` lists the SHA-256 hash of every file in `build/`. `npm run verify-integrity` (or `node build/index.js --verify-integrity`) compares the files on disk with that manifest. It reports any modified, missing, or unlisted file.
 
@@ -349,7 +344,7 @@ Project structure:
 Vale-MCP/
 ├── src/
 │   ├── index.ts         # MCP server, tool registration, error mapping
-│   ├── security.ts      # Format allowlist, workspace, config, executable, sync policy
+│   ├── security.ts      # Format allowlist, workspace, trusted config, executable policy
 │   ├── vale-runner.ts   # Shell-free Vale execution with restricted environment
 │   ├── config.ts        # Trusted configuration resolution
 │   ├── identity.ts      # NI server identity
@@ -377,10 +372,9 @@ Continuous integration (`.github/workflows/main.yml`) builds the project, checks
 | `CONFIG_NOT_PERMITTED` | A `config_path` was supplied that does not match the trusted configuration. Remove it or use the trusted path. |
 | `OUTSIDE_WORKSPACE` | The file is outside `C:\dev` and `VALE_MCP_ALLOWED_ROOTS`. Move the file or add an approved root. |
 | `UNSUPPORTED_FORMAT` | The extension is not on the allowlist. See [Supported file extensions](#supported-file-extensions). |
-| `PACKAGE_NOT_APPROVED`, `DESTINATION_NOT_APPROVED` | `vale_sync` rejected a package source or destination. Packages come from the trusted `.vale.ini` `Packages` key, so fix the trusted configuration after review. |
 | `EXECUTION_FAILED` | Vale reported a fatal error. The message includes Vale's error text. |
 | `TIMEOUT`, `OUTPUT_LIMIT` | Vale ran too long, or the file or output exceeded a limit. Split large content. |
-| E100, "The path ... does not exist" | Styles are missing. Run `vale_sync`, or run `vale sync` as the service account. Check `StylesPath`. |
+| E100, "The path ... does not exist" | Styles are missing. An administrator runs `vale --config="<trusted .vale.ini>" sync` outside the server, then retries. Check `StylesPath`. See [Style packages](#style-packages). |
 | E100 for `.xml` files | `xsltproc` may be missing on the MCP host. Install it through your approved process. |
 | `--verify-integrity` fails | Files in `build/` differ from `build/integrity.json`. Rebuild from the approved source, or reinstall from the approved release. |
 | Server exits at startup with a root error | A `VALE_MCP_ALLOWED_ROOTS` entry is not an absolute path or does not exist. The server fails closed. |
@@ -390,24 +384,24 @@ Continuous integration (`.github/workflows/main.yml`) builds the project, checks
 **Implemented and verified by the test suite**
 
 - Workspace restriction, format allowlist (case-insensitive), trusted configuration, and config path matching.
-- Fail-closed trusted executable: no PATH lookup, and a required version check (3.29.0) before every lint or sync.
+- Fail-closed trusted executable: no PATH lookup, and a required version check (3.29.0) before every lint.
 - Shell-free execution with a restricted child environment.
-- `vale_sync` package and destination restrictions (unit-level tests, offline).
+- Trusted-configuration enforcement, including refusal of `[DEFAULT]` overrides of `StylesPath` and `Packages` (unit-level tests, offline).
 - Lint of each supported format with a known rule violation (`.md`, `.dita`, `.ditamap`, `.xml`, `.txt`, and uppercase variants).
 - Single-read `check_file` path with stdin input.
 
 **Implemented but not fully verified**
 
 - The symlink-escape test is skipped on this Windows host (`EPERM`). The protection is implemented, but its test has not run here.
-- `vale_sync` against a real package source has not run. It needs explicit approval before any network download. Its egress cannot be observed from this environment, so zero egress is not claimed.
-- Nested package requests are detected only after download.
+- Live `vale sync` was not tested. It needs explicit approval before any network download, and its egress cannot be observed from this environment. Zero egress is not claimed.
+- Nested package requests are detected only after download, and only by the administrator's manual sync. The server does not run sync.
 - The file-access re-check after open narrows the symlink and junction race window but is not a kernel-level guarantee. A local attacker with write access to the authorized roots can still change path components between checks.
 
 **Requires deployment controls**
 
 - An approved Vale 3.29.0 installation on the MCP host, installed from an approved source. Chocolatey version pinning is not a cryptographic check, so the administrator must verify the package. The server does not verify the executable's publisher or signature.
 - Running the server under a dedicated low-privilege service account, without write access to workspace files.
-- Restricting outbound network access to approved package hosts, if `vale_sync` is used.
+- Restricting outbound network access to approved package hosts, on any host where an administrator runs `vale sync`.
 - A release process that publishes checksums through an independent channel. GitHub release attestations or artifact signing need organization settings and release credentials.
 - Branch protection, required reviews, and restricted publishing for the repository.
 
