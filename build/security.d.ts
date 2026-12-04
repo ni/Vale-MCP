@@ -1,4 +1,4 @@
-export type ValeErrorCode = "INVALID_INPUT" | "OUTSIDE_WORKSPACE" | "FILE_NOT_FOUND" | "NOT_A_FILE" | "UNSUPPORTED_FORMAT" | "NO_TRUSTED_CONFIG" | "CONFIG_NOT_PERMITTED" | "EXECUTABLE_NOT_CONFIGURED" | "EXECUTABLE_NOT_TRUSTED" | "EXECUTION_FAILED" | "TIMEOUT" | "OUTPUT_LIMIT" | "PACKAGE_NOT_APPROVED" | "DESTINATION_NOT_APPROVED";
+export type ValeErrorCode = "INVALID_INPUT" | "OUTSIDE_WORKSPACE" | "FILE_NOT_FOUND" | "NOT_A_FILE" | "PATH_CHANGED" | "UNSUPPORTED_FORMAT" | "NO_TRUSTED_CONFIG" | "CONFIG_NOT_PERMITTED" | "EXECUTABLE_NOT_CONFIGURED" | "EXECUTABLE_NOT_TRUSTED" | "EXECUTION_FAILED" | "TIMEOUT" | "OUTPUT_LIMIT" | "PACKAGE_NOT_APPROVED" | "DESTINATION_NOT_APPROVED";
 /**
  * Error with a stable code. Tool handlers return these as structured JSON.
  */
@@ -95,6 +95,13 @@ export interface SyncPlan {
  * source and the StylesPath destination before anything is downloaded.
  */
 export declare function buildSyncPlan(trustedConfigPath: string, readConfig: (filePath: string) => Promise<string>): Promise<SyncPlan>;
+/**
+ * Vale 3.29.0 cannot be told to skip packages that a package's own configuration
+ * requests. Those configurations are written to StylesPath/.vale-config/. This
+ * returns the names of such files that declare Packages, or that cannot be parsed,
+ * so the caller can remove them.
+ */
+export declare function findNestedPackageConfigs(stylesDirectory: string): Promise<string[]>;
 /**
  * The Vale version this server is approved to run. It matches the Chocolatey
  * package `vale` 3.29.0. Other versions are rejected before any lint or sync.
