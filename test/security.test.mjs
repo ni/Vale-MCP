@@ -91,6 +91,37 @@ test("interpretValeRun fails on malformed JSON and on exit codes above 1 without
   );
 });
 
+test("interpretValeRun rejects exit codes above 1 even when stdout is valid findings JSON", () => {
+  const stdout = JSON.stringify({ "a.md": [FINDING] });
+  assert.throws(
+    () => interpretValeRun(valeRun(stdout, "", 2)),
+    (error) => error instanceof ValeToolError && error.code === "EXECUTION_FAILED"
+  );
+});
+
+test("interpretValeRun treats a null exit code (signal termination) as EXECUTION_FAILED, not lint results", () => {
+  const stdout = JSON.stringify({ "a.md": [FINDING] });
+  assert.throws(
+    () => interpretValeRun(valeRun(stdout, "", null)),
+    (error) => error instanceof ValeToolError && error.code === "EXECUTION_FAILED"
+  );
+  assert.throws(
+    () => interpretValeRun(valeRun("{}", "killed by SIGKILL", null)),
+    (error) =>
+      error instanceof ValeToolError &&
+      error.code === "EXECUTION_FAILED" &&
+      error.message.includes("killed by SIGKILL")
+  );
+});
+
+test("interpretValeRun reports a fatal stderr object with a null exit code as EXECUTION_FAILED", () => {
+  const stderr = JSON.stringify({ Line: 0, Path: "", Text: "unclosed section", Code: "E100" });
+  assert.throws(
+    () => interpretValeRun(valeRun(JSON.stringify({ "a.md": [FINDING] }), stderr, null)),
+    (error) => error instanceof ValeToolError && error.details?.vale_code === "E100"
+  );
+});
+
 test("isWithin rejects sibling directories that share a prefix", () => {
   assert.equal(isWithin("/root/dev", "/root/dev/a.md", "linux"), true);
   assert.equal(isWithin("/root/dev", "/root/dev2/a.md", "linux"), false);
