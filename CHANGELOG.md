@@ -4,6 +4,9 @@
 
 ### NI-only changes
 
+- **Null Vale exit codes:** a Vale process that ends without an exit code (for
+  example, when a signal stops it) now returns `EXECUTION_FAILED` instead of
+  lint results. Its stderr is kept in the error message.
 - **Removed `vale_sync`:** the server no longer downloads style packages. Run
   `vale --config="<path>" sync` yourself, outside the server, using the trusted
   `.vale.ini`. Removed the package-approval, sync-destination, and nested-package

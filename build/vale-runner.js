@@ -264,8 +264,9 @@ export function interpretValeRun(run) {
     }
     // Vale writes fatal errors (such as E100) to stderr and leaves stdout as "{}".
     const fatal = objects.find(isFatalValeObject) ?? findFatalInStderr(run.stderr);
-    if (run.exitCode !== null && run.exitCode > 1 && !fatal) {
-        throw new ValeToolError("EXECUTION_FAILED", `Vale exited with code ${run.exitCode}${run.stderr ? `: ${run.stderr}` : "."}`);
+    if ((run.exitCode === null || run.exitCode > 1) && !fatal) {
+        const status = run.exitCode === null ? "terminated without an exit code" : `exited with code ${run.exitCode}`;
+        throw new ValeToolError("EXECUTION_FAILED", `Vale ${status}${run.stderr ? `: ${run.stderr}` : "."}`);
     }
     if (fatal) {
         throw new ValeToolError("EXECUTION_FAILED", `Vale reported ${String(fatal.Code)}: ${String(fatal.Text)}`, {
